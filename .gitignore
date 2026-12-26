@@ -8,3 +8,5 @@ dist/
 coverage/
 *.zip
 *.pem
+
+library-read-*/

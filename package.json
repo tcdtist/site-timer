@@ -1,1 +1,16 @@
-{"name":"site-timer","private":true,"version":"0.0.1","type":"module","scripts":{"build":"tsc && node -e \"require('node:fs').cpSync('public','dist',{recursive:true})\"","check":"npm run build && node --test tests/*.test.mjs"},"devDependencies":{"typescript":"5.8.3"}}
+{
+  "name": "site-timer",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "build": "tsc && node -e \"require('node:fs').cpSync('public','dist',{recursive:true})\"",
+    "check": "npm run build && node --test tests/*.test.mjs",
+    "test:browser": "node --test tests/browser/*.test.mjs",
+    "check:all": "npm run check && npm run test:browser"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "playwright": "1.66.0"
+  }
+}
