@@ -5,5 +5,20 @@
   "action": {
     "default_popup": "popup.html"
   },
-  "description": "Local website time limits for Chrome and Edge (development preview)."
+  "description": "Local website time limits for Chrome and Edge.",
+  "minimum_chrome_version": "120",
+  "background": {
+    "service_worker": "worker.js",
+    "type": "module"
+  },
+  "permissions": [
+    "storage",
+    "scripting",
+    "idle",
+    "activeTab"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ]
 }

@@ -10,7 +10,8 @@
     "check:all": "npm run check && npm run test:browser"
   },
   "devDependencies": {
-    "typescript": "5.9.3",
-    "playwright": "1.66.0"
+    "@types/chrome": "0.3.10",
+    "playwright": "1.66.0",
+    "typescript": "5.9.3"
   }
 }
