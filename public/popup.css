@@ -84,3 +84,10 @@ input {width:100%;padding:10px;border:1px solid var(--rule);border-radius:6px;ba
   .stepper output {min-width:58px}
   .preview-label {display:block}
 }
+
+.popup-error:empty, #dialog-error:empty { display: none; }
+.popup-error, #dialog-error { color: var(--text); margin: 8px 0; }
+.intent-row { display: flex; align-items: center; gap: 6px; margin-top: 12px; }
+#enable { margin-top: 8px; }
+#use-current { text-align: start; }
+.site-list-row > span { overflow-wrap: anywhere; min-width: 0; flex: 1; }

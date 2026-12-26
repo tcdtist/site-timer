@@ -21,14 +21,16 @@
       <div class="site-tabs" id="site-tabs" role="tablist" aria-label="Trang web"></div>
       <button class="icon-btn add-btn" id="add" aria-label="Thêm trang web" title="Thêm trang web">+</button>
     </nav>
-    <div id="panel" role="tabpanel">
+    <p id="popup-error" class="popup-error" role="alert"></p>
+    <div id="panel" role="tabpanel" hidden>
       <section class="summary">
         <div id="hostname" class="hostname">facebook.com</div>
         <div class="timer-row">
-          <output class="timer" id="timer" aria-live="polite">10:00</output>
+          <output class="timer" id="timer">—</output>
           <svg class="clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6h5"/></svg>
         </div>
-        <div id="timer-caption" class="muted">Hạn mức mỗi phiên</div>
+        <div id="timer-caption" class="muted">Đang tải…</div>
+        <button id="enable" class="primary" hidden>Cấp quyền truy cập</button>
       </section>
       <section class="settings" aria-labelledby="limit-heading">
         <h2 id="limit-heading">Giới hạn</h2>
@@ -61,6 +63,7 @@
             </select>
           </div>
         </div>
+      <label class="intent-row"><input id="intent" type="checkbox"> Hỏi mục đích khi mở trang</label>
       </section>
     </div>
     <div id="empty" class="empty" hidden>
@@ -70,19 +73,19 @@
     <footer class="footer">
       <div class="local">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="9" width="17" height="11" rx="2"/><path d="m5 9 3-5h8l3 5M7 15h3M15 15h2"/></svg>
-        <span>Local only<span class="preview-label" title="Chưa tính giờ hoặc chặn trang"> · Preview</span></span>
+        <span>Local only</span>
       </div>
       <button class="text-button" id="unpin">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 3 18 18M10 10l-6 6 3 3 6-6M9 3l12 12-4 1M12 5l3-2 6 6-2 3M4 20l-2 2"/></svg> Bỏ ghim
       </button>
     </footer>
-    <p class="sr-only" id="preview-note">Bản xem trước giao diện; chưa tính giờ, cấp quyền hoặc chặn website.</p>
     <dialog id="site-dialog" aria-labelledby="dialog-title">
       <form id="site-form">
         <div class="dialog-header"><h2 id="dialog-title">Thêm trang web</h2><button type="button" id="close-dialog" class="icon-btn" aria-label="Đóng">×</button></div>
         <label for="domain-input">Tên miền</label>
         <input id="domain-input" placeholder="example.com" autocomplete="off" spellcheck="false" required>
-        <p id="error" role="alert"></p>
+        <button id="use-current" type="button" hidden>Dùng tên miền của tab hiện tại</button>
+        <p id="dialog-error" role="alert"></p>
         <button type="submit" class="primary">Thêm</button>
       </form>
       <div id="all-sites" hidden></div>

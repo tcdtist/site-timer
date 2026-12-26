@@ -1,14 +1,13 @@
-/** Visual prototype only. Real storage, permission and accounting belong to the worker. */
-type Limit = 'session' | 'daily' | 'both';
-type Method = 'interaction' | 'media' | 'focus';
-type Site = { host: string; name: string; pinned: boolean; limit: Limit; session: number; cooldown: number; daily: number; reset: number; method: Method; idle: number };
+import { hostname, type Limit, type Method, type Site } from './sites.js';
+import { currentHost, grant, request, type SiteView } from './popup-client.js';
+
 type NumericKey = 'session' | 'cooldown' | 'daily' | 'reset';
-const defaults: Omit<Site,'host'|'name'> = {pinned:true,limit:'session',session:10,cooldown:30,daily:60,reset:6,method:'interaction',idle:90};
-const sites: Site[] = [
-  {...defaults,host:'facebook.com',name:'Facebook'},
-  {...defaults,host:'youtube.com',name:'YouTube',limit:'daily',method:'media'},
-];
-let selected=sites[0].host;
+let sites: SiteView[] = [];
+let selected = '';
+let writing = false;
+let revision = 0;
+let dragged = '';
+const labelFor = (host: string) => host === 'facebook.com' ? 'Facebook' : host === 'youtube.com' ? 'YouTube' : host;
 const byId=<T extends HTMLElement>(id:string)=>document.getElementById(id) as T;
 const tabs=byId<HTMLDivElement>('site-tabs');
 const dialog=byId<HTMLDialogElement>('site-dialog');
@@ -33,18 +32,59 @@ function choose(host:string,focus=false) {
   if(focus) tabs.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
   ensureSelectedVisible();
 }
+function showError(message: string) {
+  byId(dialog.open ? 'dialog-error' : 'popup-error').textContent = message;
+}
+
+async function write(message: object, nextHost = selected, after?: () => void) {
+  if (writing) return;
+  writing = true;
+  revision++;
+  showError('');
+  try {
+    sites = await request(message);
+    selected = sites.some(site => site.host === nextHost)
+      ? nextHost : sites.find(site => site.pinned)?.host ?? sites[0]?.host ?? '';
+    render();
+    after?.();
+  } catch (error) {
+    showError(error instanceof Error ? error.message : 'Không thể lưu thay đổi.');
+  } finally {
+    revision++;
+    writing = false;
+  }
+}
+
+const update = (site: Site, patch: Partial<Site>, after?: () => void) =>
+  write({ type: 'update', host: site.host, patch }, selected, after);
+const move = (host: string, target: string) =>
+  write({ type: 'move', host, target }, host, () => choose(host, true));
+
 function renderTabs() {
   tabs.replaceChildren();
   for(const site of sites.filter(s=>s.pinned)) {
-    const b=btn(site.name,'',()=>choose(site.host,true)); b.className='site-tab';
+    const nameText = labelFor(site.host);
+    const b=btn(nameText,'',()=>choose(site.host,true)); b.className='site-tab';
     b.id='tab-'+site.host; b.setAttribute('role','tab'); b.setAttribute('aria-controls','panel');
     b.setAttribute('aria-selected',String(site.host===selected));b.tabIndex=site.host===selected?0:-1;
     b.title=site.host;
+    b.draggable = true;
+    b.addEventListener('dragstart', event => {
+      dragged = site.host;
+      event.dataTransfer?.setData('text/plain', site.host);
+    });
+    b.addEventListener('dragend', () => { dragged = ''; });
+    b.addEventListener('dragover', event => { if (dragged) event.preventDefault(); });
+    b.addEventListener('drop', event => {
+      event.preventDefault();
+      if (dragged && dragged !== site.host) void move(dragged, site.host);
+      dragged = '';
+    });
     const mark=document.createElement('span');mark.className='site-mark';mark.setAttribute('aria-hidden','true');
     if(site.host==='facebook.com') {mark.classList.add('facebook');mark.textContent='f'}
     else if(site.host==='youtube.com')mark.classList.add('youtube');
-    else mark.textContent=site.name[0].toUpperCase();
-    const name=document.createElement('span');name.className='site-name';name.textContent=site.name;
+    else mark.textContent=nameText[0].toUpperCase();
+    const name=document.createElement('span');name.className='site-name';name.textContent=nameText;
     b.append(mark,name);tabs.append(b);
   }
 }
@@ -54,7 +94,9 @@ function row(site:Site,label:string,key:NumericKey,min:number,max:number,step=5)
   const stepper=document.createElement('div');stepper.className='stepper';
   const value=document.createElement('output');value.setAttribute('aria-label',label);
   value.textContent=key==='reset'?String(site[key]).padStart(2,'0')+':00':site[key]+' phút';
-  const change=(delta:number)=>{site[key]=Math.min(max,Math.max(min,site[key]+delta));renderPanel();document.getElementById('step-'+key+'-'+(delta>0?'up':'down'))?.focus()};
+  const change = (delta: number) => void update(site, {
+    [key]: Math.min(max, Math.max(min, site[key] + delta)),
+  }, () => document.getElementById('step-' + key + '-' + (delta > 0 ? 'up' : 'down'))?.focus());
   const down=btn('Giảm '+label,'−',()=>change(-step));down.id='step-'+key+'-down';down.disabled=site[key]<=min;
   const up=btn('Tăng '+label,'+',()=>change(step));up.id='step-'+key+'-up';up.disabled=site[key]>=max;
   stepper.append(down,value,up);el.append(text,stepper);return el;
@@ -65,68 +107,141 @@ function renderPanel() {
   if(!site)return;
   panel.setAttribute('aria-labelledby','tab-'+site.host);
   byId('hostname').textContent=site.host;
-  const minutes=site.limit==='daily'?site.daily:site.limit==='both'?Math.min(site.session,site.daily):site.session;
-  byId('timer').textContent=String(minutes).padStart(2,'0')+':00';
-  byId('timer-caption').textContent=site.limit==='daily'?'Hạn mức mỗi ngày':site.limit==='both'?'Hạn mức hiện tại':'Hạn mức mỗi phiên';
+  renderTimer(site);
+  byId('enable').hidden = site.granted;
+  byId<HTMLInputElement>('intent').checked = site.intent;
   document.querySelectorAll<HTMLButtonElement>('[data-limit]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.limit===site.limit)));
   const rows=byId('limit-rows');rows.replaceChildren();
   if(site.limit!=='daily')rows.append(row(site,'Thời gian sử dụng','session',5,240),row(site,'Nghỉ bắt buộc','cooldown',5,240));
   if(site.limit!=='session')rows.append(row(site,'Hạn mức mỗi ngày','daily',5,480),row(site,'Đặt lại lúc','reset',0,23,1));
   method.value=site.method;idle.value=String(site.idle);byId('idle-row').hidden=site.method!=='interaction';
 }
-function render(){renderTabs();renderPanel()}
+function renderTimer(site: SiteView) {
+  const blocked = Math.max(0, site.blockUntil - Date.now());
+  const seconds = Math.ceil((blocked || site.remaining) / 1000);
+  const duration = String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
+  byId('timer').textContent = site.granted ? duration : '—';
+  byId('timer-caption').textContent = !site.granted ? 'Chưa cấp quyền truy cập'
+    : blocked ? 'Thời gian đến khi mở lại'
+    : site.active ? 'Đang tính giờ' : 'Đang tạm dừng';
+}
+
+function render() { renderTabs(); renderPanel(); ensureSelectedVisible(); }
 function openAdd(){
-  form.hidden=false;allSites.hidden=true;byId('dialog-title').textContent='Thêm trang web';
-  form.querySelector('label')!.removeAttribute('hidden');input.hidden=false;byId('error').hidden=false;
+  byId('dialog-error').textContent = '';
+  byId('use-current').hidden = true;
+  allSites.hidden = true;
+  form.querySelector('label')!.hidden = false;
+  input.hidden = false;
+  input.value = '';
+  byId('dialog-title').textContent = 'Thêm trang web';
   (form.querySelector('button[type=submit]') as HTMLElement).hidden=false;
-  byId('error').textContent='';input.value='';form.querySelector('button[type=submit]')?.removeAttribute('disabled');
-  if(!dialog.open)dialog.showModal();input.focus();
+  if (!dialog.open) dialog.showModal();
+  input.focus();
+  void currentHost().then(host => {
+    if (!host || !dialog.open || form.hidden || input.hidden) return;
+    const useCurrent = byId<HTMLButtonElement>('use-current');
+    useCurrent.hidden = false;
+    useCurrent.onclick = () => { input.value = host; input.focus(); };
+  }).catch(() => undefined);
 }
 function openList(){
-  form.hidden=false;byId('dialog-title').textContent='Tất cả trang web';allSites.hidden=false;
+  byId('dialog-error').textContent = '';
+  byId('use-current').hidden = true;
+  byId('dialog-title').textContent = 'Tất cả trang web';
+  allSites.hidden = false;
+  form.querySelector('label')!.hidden = true;
+  input.hidden = true;
   // Keep the close button accessible; hide only form fields.
-  form.querySelector('label')!.setAttribute('hidden','');input.hidden=true;byId('error').hidden=true;
   (form.querySelector('button[type=submit]') as HTMLElement).hidden=true;
   allSites.replaceChildren();
   for(const site of sites){
     const r=document.createElement('div');r.className='site-list-row';const name=document.createElement('span');name.textContent=site.host;
-    const b=btn(site.pinned?'Mở '+site.host:'Ghim '+site.host,site.pinned?'Mở':'Ghim',()=>{site.pinned=true;dialog.close();choose(site.host,true);});
-    r.append(name,b);allSites.append(r);
+    const b = btn(site.pinned ? 'Mở ' + site.host : 'Ghim ' + site.host, site.pinned ? 'Mở' : 'Ghim', () => {
+      if (site.pinned) { dialog.close(); choose(site.host, true); }
+      else void write({ type: 'update', host: site.host, patch: { pinned: true } }, site.host,
+        () => { dialog.close(); choose(site.host, true); });
+    });
+    const remove = btn('Xóa ' + site.host, 'Xóa', () => {
+      if (confirm(`Xóa giới hạn cho ${site.host}?`)) {
+        void write({ type: 'remove', host: site.host }, selected, openList);
+      }
+    });
+    r.append(name, b, remove);
+    allSites.append(r);
   }
   if(!sites.length)allSites.textContent='Chưa có trang nào.';
   allSites.append(btn('Thêm trang web','+ Thêm trang',openAdd));
   if(!dialog.open)dialog.showModal();
 }
-dialog.addEventListener('close',()=>{
-  form.querySelector('label')!.removeAttribute('hidden');input.hidden=false;byId('error').hidden=false;
-  (form.querySelector('button[type=submit]') as HTMLElement).hidden=false;
-});
-form.addEventListener('submit',event=>{
-  event.preventDefault();
-  let host=input.value.trim().toLowerCase();
+async function enableAndAdd(host: string) {
+  if (writing) return;
+  writing = true;
   try {
-    const url=new URL(host.includes('://')?host:'https://'+host);
-    if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.port)throw Error();
-    host=url.hostname.replace(/^www\./,'');
-    if(!/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host))throw Error();
-  } catch {byId('error').textContent='Vui lòng nhập tên miền hợp lệ.';return}
-  const found=sites.find(s=>s.host===host);
-  if(found)found.pinned=true;
-  else sites.push({...defaults,host,name:host});
-  dialog.close();choose(host,true);
+    if (!await grant(host)) { showError('Quyền đã bị từ chối. Bạn có thể thử lại.'); return; }
+  } catch (error) {
+    console.warn('Site access request failed', error);
+    showError('Không thể xin quyền. Hãy mở lại popup và thử lại.');
+    return;
+  } finally {
+    writing = false;
+  }
+  await write({ type: 'add', host }, host, () => { if (dialog.open) dialog.close(); choose(host, true); });
+}
+
+form.addEventListener('submit', event => {
+  event.preventDefault();
+  const host = hostname(input.value);
+  if (!host) { showError('Vui lòng nhập tên miền hợp lệ. Messenger được miễn giới hạn.'); return; }
+  void enableAndAdd(host);
 });
-byId('close-dialog').addEventListener('click',()=>dialog.close());
-byId('add').addEventListener('click',openAdd);byId('empty-add').addEventListener('click',openAdd);byId('menu').addEventListener('click',openList);
-byId('unpin').addEventListener('click',()=>{const site=current();if(!site)return;site.pinned=false;selected=sites.find(s=>s.pinned)?.host??'';render()});
-document.querySelectorAll<HTMLButtonElement>('[data-limit]').forEach(b=>b.addEventListener('click',()=>{const site=current();if(site){site.limit=b.dataset.limit as Limit;renderPanel()}}));
-method.addEventListener('change',()=>{const site=current();if(site){site.method=method.value as Method;renderPanel()}});
-idle.addEventListener('change',()=>{const site=current();if(site)site.idle=Number(idle.value)});
+byId('enable').addEventListener('click', () => { const site = current(); if (site) void enableAndAdd(site.host); });
+byId('close-dialog').addEventListener('click', () => dialog.close());
+byId('add').addEventListener('click', openAdd);
+byId('empty-add').addEventListener('click', openAdd);
+byId('menu').addEventListener('click', openList);
+byId('unpin').addEventListener('click', () => {
+  const site = current();
+  if (site) void write({ type: 'update', host: site.host, patch: { pinned: false } },
+    sites.find(item => item.pinned && item !== site)?.host ?? '');
+});
+document.querySelectorAll<HTMLButtonElement>('[data-limit]').forEach(b => b.addEventListener('click', () => {
+  const site = current();
+  if (site) void update(site, { limit: b.dataset.limit as Limit });
+}));
+method.addEventListener('change', () => { const site = current(); if (site) void update(site, { method: method.value as Method }); });
+idle.addEventListener('change', () => { const site = current(); if (site) void update(site, { idle: Number(idle.value) }); });
+const intent = byId<HTMLInputElement>('intent');
+intent.addEventListener('change', () => { const site = current(); if (site) void update(site, { intent: intent.checked }); });
 tabs.addEventListener('keydown',event=>{
   if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
   const pinned=sites.filter(s=>s.pinned);if(!pinned.length)return;
   event.preventDefault();const index=pinned.findIndex(s=>s.host===selected);
   const next=event.key==='Home'?0:event.key==='End'?pinned.length-1:(index+(event.key==='ArrowRight'?1:-1)+pinned.length)%pinned.length;
-  choose(pinned[next].host,true);
+  if (event.altKey && ['ArrowLeft', 'ArrowRight'].includes(event.key) && index >= 0) {
+    const target = pinned[index + (event.key === 'ArrowRight' ? 1 : -1)];
+    if (target) void move(selected, target.host);
+  } else choose(pinned[next].host, true);
 });
-render();
+async function refresh() {
+  if (writing) return;
+  const snapshot = revision;
+  try {
+    const next = await request({ type: 'view' });
+    if (writing || snapshot !== revision) return;
+    const firstLoad = !sites.length;
+    sites = next;
+    if (!current()) selected = sites.find(site => site.pinned)?.host ?? sites[0]?.host ?? '';
+    const site = current();
+    if (firstLoad || !site) render();
+    else {
+      renderTimer(site);
+      byId('enable').hidden = site.granted;
+    }
+  } catch (error) {
+    showError(error instanceof Error ? error.message : 'Không thể tải giới hạn.');
+  }
+}
+void refresh();
+setInterval(() => void refresh(), 1000);
 new ResizeObserver(ensureSelectedVisible).observe(tabs);
