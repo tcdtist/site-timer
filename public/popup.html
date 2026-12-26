@@ -1,1 +1,93 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><title>Site Timer</title><style>body{width:300px;margin:20px;font:14px/1.5 system-ui;color-scheme:light dark;background:Canvas;color:CanvasText}</style><strong>Site Timer</strong><p>Development preview · Tracking is off.</p></html>
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>TimeFence</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="shell" aria-label="TimeFence">
+    <header class="header">
+      <div class="brand">
+        <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14M5 21h14M7 3v4c0 2 5 5 5 5s5-3 5-5V3M7 21v-4c0-2 5-5 5-5s5 3 5 5v4"/></svg>
+        <h1>TimeFence</h1>
+      </div>
+      <button class="icon-btn menu-btn" id="menu" aria-label="Tất cả trang web" title="Tất cả trang web">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 15h10"/></svg>
+      </button>
+    </header>
+    <nav class="site-bar" aria-label="Trang đã ghim">
+      <div class="site-tabs" id="site-tabs" role="tablist" aria-label="Trang web"></div>
+      <button class="icon-btn add-btn" id="add" aria-label="Thêm trang web" title="Thêm trang web">+</button>
+    </nav>
+    <div id="panel" role="tabpanel">
+      <section class="summary">
+        <div id="hostname" class="hostname">facebook.com</div>
+        <div class="timer-row">
+          <output class="timer" id="timer" aria-live="polite">10:00</output>
+          <svg class="clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6h5"/></svg>
+        </div>
+        <div id="timer-caption" class="muted">Hạn mức mỗi phiên</div>
+      </section>
+      <section class="settings" aria-labelledby="limit-heading">
+        <h2 id="limit-heading">Giới hạn</h2>
+        <div class="segments" role="group" aria-label="Kiểu giới hạn">
+          <button data-limit="session" aria-pressed="true">Theo phiên</button>
+          <button data-limit="daily" aria-pressed="false">Theo ngày</button>
+          <button data-limit="both" aria-pressed="false">Cả hai</button>
+        </div>
+        <div class="setting-rows" id="limit-rows"></div>
+      </section>
+      <section class="method" aria-labelledby="method-heading">
+        <h2 id="method-heading">Phương thức tính giờ</h2>
+        <label class="sr-only" for="method-select">Phương thức tính giờ</label>
+        <div class="select-wrap">
+          <select id="method-select">
+            <option value="interaction">Khi có tương tác</option>
+            <option value="media">Khi đang xem video</option>
+            <option value="focus">Khi tab được mở và tập trung</option>
+          </select>
+        </div>
+        <div class="idle-row" id="idle-row">
+          <label for="idle-select">Tạm dừng<br>sau</label>
+          <div class="select-wrap compact">
+            <select id="idle-select">
+              <option value="30">30 giây</option>
+              <option value="60">60 giây</option>
+              <option value="90">90 giây</option>
+              <option value="120">120 giây</option>
+              <option value="180">180 giây</option>
+            </select>
+          </div>
+        </div>
+      </section>
+    </div>
+    <div id="empty" class="empty" hidden>
+      <p>Chưa có trang nào.</p>
+      <button class="primary" id="empty-add">Thêm trang web</button>
+    </div>
+    <footer class="footer">
+      <div class="local">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="9" width="17" height="11" rx="2"/><path d="m5 9 3-5h8l3 5M7 15h3M15 15h2"/></svg>
+        <span>Local only<span class="preview-label" title="Chưa tính giờ hoặc chặn trang"> · Preview</span></span>
+      </div>
+      <button class="text-button" id="unpin">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 3 18 18M10 10l-6 6 3 3 6-6M9 3l12 12-4 1M12 5l3-2 6 6-2 3M4 20l-2 2"/></svg> Bỏ ghim
+      </button>
+    </footer>
+    <p class="sr-only" id="preview-note">Bản xem trước giao diện; chưa tính giờ, cấp quyền hoặc chặn website.</p>
+    <dialog id="site-dialog" aria-labelledby="dialog-title">
+      <form id="site-form">
+        <div class="dialog-header"><h2 id="dialog-title">Thêm trang web</h2><button type="button" id="close-dialog" class="icon-btn" aria-label="Đóng">×</button></div>
+        <label for="domain-input">Tên miền</label>
+        <input id="domain-input" placeholder="example.com" autocomplete="off" spellcheck="false" required>
+        <p id="error" role="alert"></p>
+        <button type="submit" class="primary">Thêm</button>
+      </form>
+      <div id="all-sites" hidden></div>
+    </dialog>
+  </main>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
