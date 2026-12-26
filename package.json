@@ -1,7 +1,7 @@
 {
   "name": "site-timer",
   "private": true,
-  "version": "0.0.1",
+  "version": "0.1.0",
   "type": "module",
   "scripts": {
     "build": "tsc && node -e \"require('node:fs').cpSync('public','dist',{recursive:true})\"",
