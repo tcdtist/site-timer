@@ -40,11 +40,135 @@ for (const channel of channels) {
       assert.deepEqual(await worker.evaluate(async () => (await chrome.permissions.getAll()).origins), []);
       assert.equal(await popup.locator('#timer').textContent(), '—');
       assert.equal(await popup.locator('#enable').isVisible(), true);
+      for (const [width, scheme] of [[344, 'light'], [320, 'dark']]) {
+        await popup.setViewportSize({ width, height: 600 });
+        await popup.emulateMedia({ colorScheme: scheme });
+        const assertFits = async () => {
+          const layout = await popup.evaluate(() => ({
+            width: document.scrollingElement.scrollWidth,
+            height: document.scrollingElement.scrollHeight,
+            bodyWidth: document.body.getBoundingClientRect().width,
+            footer: document.querySelector('.footer').getBoundingClientRect().bottom,
+          }));
+          assert.ok(layout.width <= width && layout.height <= 600, JSON.stringify(layout));
+          assert.ok(layout.bodyWidth === width && layout.footer <= 600, JSON.stringify(layout));
+        };
+        await assertFits();
+        await popup.getByRole('tab', { name: 'Facebook' }).press('ArrowRight');
+        await popup.getByRole('tab', { name: 'YouTube', selected: true }).waitFor();
+        await assertFits();
+        await popup.getByRole('tab', { name: 'YouTube' }).press('ArrowLeft');
+      }
+      await popup.getByRole('button', { name: 'Cả hai' }).press('Enter');
+      await popup.getByRole('button', { name: 'Cả hai', pressed: true }).waitFor();
+      assert.equal(await popup.locator('#limit-rows .setting-row').count(), 4);
+      await popup.locator('#advanced summary').press('Enter');
+      assert.equal(await popup.locator('#intent').evaluate(el => el.getBoundingClientRect().width), 15);
+      await popup.locator('#intent').press('Space');
+      await popup.waitForFunction(() => document.querySelector('#intent').checked);
+
       assert.equal(await worker.evaluate(async () => (await chrome.scripting.getRegisteredContentScripts()).length), 0);
       await popup.getByRole('button', { name: 'Thêm trang web' }).click();
       await popup.getByLabel('Tên miền', { exact: true }).fill('not-a-domain');
       await popup.getByRole('button', { name: 'Thêm', exact: true }).click();
       assert.match(await popup.locator('#dialog-error').textContent(), /hợp lệ/);
+    } finally {
+      await context?.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test(`Only selected tab IDs receive TimeFence observers in ${channel}`, { timeout: 60_000 }, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'timefence-tab-scope-'));
+    const path = join(root, 'fixture-extension');
+    const profile = join(root, 'profile');
+    let context;
+    try {
+      await cp(dist, path, { recursive: true });
+      await writeFile(join(path, 'manifest.json'), JSON.stringify({
+        ...manifest, host_permissions: ['*://*.facebook.com/*', '*://*.youtube.com/*'],
+      }));
+      let run = await open(profile, path, channel);
+      ({ context } = run);
+      let { popup, worker } = run;
+      const send = (type, params) => popup.evaluate(async ({ type, params }) => {
+        const result = await chrome.runtime.sendMessage({ type, ...params });
+        if (result.error) throw Error(result.error);
+        return result.value;
+      }, { type, params });
+      await popup.locator('#tracking-mode').selectOption('tabs');
+      await popup.locator('#picked-summary').waitFor();
+      assert.deepEqual(await worker.evaluate(() => chrome.scripting.getRegisteredContentScripts()), []);
+      await worker.evaluate(() => {
+        globalThis.observations = [];
+        chrome.runtime.onMessage.addListener((message, sender) => {
+          if (['observe', 'pulse'].includes(message.type)) {
+            globalThis.observations.push([sender.tab.id, message.type]);
+          }
+        });
+      });
+      await context.route(/^https:\/\/(www\.)?(facebook\.com|youtube\.com|example\.com)\//, route =>
+        route.fulfill({ contentType: 'text/html', body: '<main>Fixture page</main>' }));
+      const visit = async url => {
+        const tab = await context.newPage();
+        await tab.goto(url);
+        return tab;
+      };
+      const pick = async tab => {
+        await tab.bringToFront();
+        const { current } = await send('scope');
+        assert.ok(current);
+        await send('pick', { id: current.id });
+        return current.id;
+      };
+      const fb = await visit('https://www.facebook.com/chosen');
+      const fbId = await pick(fb);
+      const yt = await visit('https://www.youtube.com/chosen');
+      const ytId = await pick(yt);
+      const extraFb = await visit('https://www.facebook.com/out-of-scope');
+      const outFbId = (await send('scope')).current.id;
+      await visit('https://www.youtube.com/out-of-scope');
+      const outYtId = (await send('scope')).current.id;
+      await visit('https://example.com/out-of-scope');
+      assert.equal((await send('scope')).current, undefined);
+      const wait = async predicate => {
+        for (let i = 0; i < 60; i++) {
+          if (await predicate()) return;
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        assert.fail('Timed out waiting for tab scope');
+      };
+      const messages = () => worker.evaluate(() => globalThis.observations);
+      await wait(async () => {
+        const observed = await messages();
+        return [fbId, ytId].every(id => ['observe', 'pulse'].every(kind =>
+          observed.some(([tab, type]) => tab === id && type === kind)));
+      });
+      const observed = await messages();
+      assert.deepEqual([...new Set(observed.map(([id]) => id))].sort(), [fbId, ytId].sort());
+      assert.equal(observed.some(([id]) => [outFbId, outYtId].includes(id)), false);
+      assert.deepEqual((await send('scope')).picks.map(pick => pick.id).sort(), [fbId, ytId].sort());
+
+      await send('unpick', { id: ytId });
+      await yt.bringToFront();
+      await yt.reload();
+      await fb.goto('https://example.com/changed-domain');
+      await wait(async () => (await send('scope')).picks.length === 0);
+      await fb.goto('https://www.facebook.com/returned');
+      assert.equal((await send('scope')).picks.length, 0);
+      const closed = await visit('https://www.facebook.com/closed');
+      await pick(closed);
+      await closed.close();
+      await wait(async () => (await send('scope')).picks.length === 0);
+      await pick(extraFb);
+      await context.close();
+      context = undefined;
+      run = await open(profile, path, channel);
+      ({ context, popup, worker } = run);
+      const scope = await send('scope');
+      assert.equal(scope.mode, 'tabs');
+      assert.deepEqual(scope.picks, []);
+      assert.deepEqual(await worker.evaluate(() => chrome.scripting.getRegisteredContentScripts()), []);
     } finally {
       await context?.close();
       await rm(root, { recursive: true, force: true });
@@ -80,6 +204,7 @@ for (const channel of channels) {
       await fb.click();
       await popup.getByRole('button', { name: 'Giảm Thời gian sử dụng' }).click();
       await popup.waitForFunction(() => document.querySelector('#timer')?.textContent === '05:00');
+      await popup.locator('#advanced summary').click();
       await popup.locator('#method-select').selectOption('focus');
       await popup.waitForFunction(() => document.querySelector('#idle-row').hidden);
       for (const name of fixtures) {

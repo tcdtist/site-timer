@@ -7,6 +7,8 @@
   }
   const controller = new AbortController();
   const { signal } = controller;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let media = false;
   let seq = 0;
   let lastInput = 0;
   let intentReady = false;
@@ -147,7 +149,7 @@
     try {
       const { value } = await chrome.runtime.sendMessage({
         type: 'pulse', seq: ++seq, at, visible, lastInput, exempt, intentReady,
-        playing: videoAdvancing(at, visible),
+        playing: media && videoAdvancing(at, visible),
       }) ?? {};
       if (signal.aborted) return;
       if (!value) {
@@ -156,6 +158,7 @@
       }
       misses = 0;
       if (!value.enabled) { stop(); return; }
+      media = value.media === true;
       if (!visible || exempt) { closeDialog(); setWarning(0); return; }
       const left = Math.ceil((value.blockUntil - Date.now()) / 1000);
       if (left > 0) {
@@ -186,21 +189,36 @@
     }
   }
 
-  for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
-    window.addEventListener(event, input, { signal, capture: true, passive: true });
+  function schedule() {
+    clearInterval(timer);
+    if (document.visibilityState === 'visible') timer = setInterval(() => void pulse(), 1000);
+    void pulse();
   }
-  for (const event of ['visibilitychange', 'fullscreenchange', 'seeked', 'seeking', 'pause', 'waiting']) {
-    document.addEventListener(event, () => {
-      if (event !== 'fullscreenchange') previousVideo = new WeakMap();
-      void pulse();
-    }, { signal, capture: true });
-  }
-  window.addEventListener('pageshow', () => void pulse(), { signal });
-  window.addEventListener('popstate', () => void pulse(), { signal });
+
+  // Register observers only after the worker authorizes this document.
   chrome.runtime.onMessage.addListener(receive);
-  const timer = setInterval(() => {
-    if (document.visibilityState === 'visible') void pulse();
-  }, 1000);
-  scope.timeFenceRefresh = () => void pulse();
-  void pulse();
+  scope.timeFenceRefresh = () => undefined;
+  void chrome.runtime.sendMessage({ type: 'observe' }).then(({ value }) => {
+    if (signal.aborted) return;
+    if (!value) { stop(); return; }
+    media = value.media === true;
+    for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
+      window.addEventListener(event, input, { signal, capture: true, passive: true });
+    }
+    for (const event of ['fullscreenchange', 'seeked', 'seeking', 'pause', 'waiting']) {
+      document.addEventListener(event, () => {
+        if (event !== 'fullscreenchange' && !media) return;
+        if (event !== 'fullscreenchange') previousVideo = new WeakMap();
+        if (document.visibilityState === 'visible') void pulse();
+      }, { signal, capture: true });
+    }
+    document.addEventListener('visibilitychange', () => {
+      previousVideo = new WeakMap();
+      schedule();
+    }, { signal });
+    window.addEventListener('pageshow', schedule, { signal });
+    window.addEventListener('popstate', () => void pulse(), { signal });
+    scope.timeFenceRefresh = () => void pulse();
+    schedule();
+  }).catch(stop);
 })();

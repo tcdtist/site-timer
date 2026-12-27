@@ -1,6 +1,11 @@
 import { hostname, type Limit, type Method, type Site } from './sites.js';
 import { currentHost, grant, request, type SiteView } from './popup-client.js';
 
+// Use the preferred width only for the browser-owned action popup.
+if (chrome.extension.getViews({ type: 'popup' }).includes(window)) {
+  document.documentElement.classList.add('toolbar-popup');
+}
+
 type NumericKey = 'session' | 'cooldown' | 'daily' | 'reset';
 let sites: SiteView[] = [];
 let selected = '';
@@ -46,6 +51,7 @@ async function write(message: object, nextHost = selected, after?: () => void) {
     selected = sites.some(site => site.host === nextHost)
       ? nextHost : sites.find(site => site.pinned)?.host ?? sites[0]?.host ?? '';
     render();
+    void refreshScope();
     after?.();
   } catch (error) {
     showError(error instanceof Error ? error.message : 'Không thể lưu thay đổi.');
@@ -245,3 +251,87 @@ async function refresh() {
 void refresh();
 setInterval(() => void refresh(), 1000);
 new ResizeObserver(ensureSelectedVisible).observe(tabs);
+
+type ScopeView = {
+  mode: 'sites' | 'tabs';
+  picks: Array<{ id: number; host: string }>;
+  current?: { id: number; host: string };
+};
+
+const trackingMode = byId<HTMLSelectElement>('tracking-mode');
+const pickTab = byId<HTMLButtonElement>('pick-tab');
+let scopePending = 0;
+let scopeWriting = false;
+let scope: ScopeView | undefined;
+
+function renderScope(view: ScopeView) {
+  const focusedPick = document.activeElement?.getAttribute('data-pick-id');
+  scope = view;
+  trackingMode.value = view.mode;
+  trackingMode.disabled = false;
+  byId('tab-scope').hidden = view.mode !== 'tabs';
+  if (view.mode !== 'tabs') return;
+  const picked = view.current && view.picks.some(tab => tab.id === view.current?.id);
+  pickTab.hidden = !view.current;
+  pickTab.textContent = picked ? 'Bỏ tab này' : 'Chọn tab này';
+  byId('tab-status').textContent = view.current
+    ? view.current.host + (picked ? ' · Đã chọn' : ' · Chưa chọn')
+    : 'Mở tab thuộc một site đã cấp quyền.';
+  byId('picked-summary').textContent = `${view.picks.length} tab đã chọn`;
+  const list = byId('picked-list');
+  list.replaceChildren(...view.picks.map(({ id, host }, index) => {
+    const row = document.createElement('li');
+    const title = document.createElement('span');
+    title.textContent = host;
+    const remove = btn(`Bỏ tab ${index + 1} · ${host}`, 'Bỏ', () =>
+      void refreshScope({ type: 'unpick', id }));
+    remove.dataset.pickId = String(id);
+    row.append(title, remove);
+    return row;
+  }));
+  if (focusedPick) {
+    (list.querySelector<HTMLButtonElement>(`[data-pick-id="${focusedPick}"]`) ??
+      byId('picked-summary')).focus();
+  }
+}
+
+async function refreshScope(message: object = { type: 'scope' }) {
+  if (scopeWriting) return;
+  const mutating = 'type' in message && message.type !== 'scope';
+  const revision = ++scopePending;
+  scopeWriting = mutating;
+  if (mutating) showError('');
+  try {
+    const next = await request<ScopeView>(message);
+    if (scopePending === revision) renderScope(next);
+  } catch (error) {
+    if (scopePending !== revision) return;
+    if (scope) renderScope(scope);
+    showError(error instanceof Error ? error.message : 'Không thể cập nhật phạm vi.');
+  } finally {
+    if (mutating) scopeWriting = false;
+  }
+}
+
+trackingMode.addEventListener('change', () =>
+  void refreshScope({ type: 'scope-mode', mode: trackingMode.value }));
+pickTab.addEventListener('click', () => {
+  const id = scope?.current?.id;
+  if (id !== undefined) {
+    const type = scope?.picks.some(tab => tab.id === id) ? 'unpick' : 'pick';
+    void refreshScope({ type, id });
+  }
+});
+chrome.tabs.onActivated.addListener(() => void refreshScope());
+chrome.tabs.onRemoved.addListener(id => {
+  if (scope?.picks.some(tab => tab.id === id)) void refreshScope();
+});
+chrome.tabs.onUpdated.addListener((id, change, tab) => {
+  if ((tab.active && change.status === 'complete') ||
+      (change.url && scope?.picks.some(pick => pick.id === id))) {
+    void refreshScope();
+  }
+});
+chrome.permissions.onAdded.addListener(() => void refreshScope());
+chrome.permissions.onRemoved.addListener(() => void refreshScope());
+void refreshScope();

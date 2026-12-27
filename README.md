@@ -8,6 +8,11 @@ TimeFence is a local Chrome and Edge extension that limits time on websites you 
 2. Open `chrome://extensions` or `edge://extensions`, enable **Developer mode**, then select **Load unpacked** and choose `dist/`.
 3. Open TimeFence and use **Cấp quyền truy cập** for a preset, or **+** to add a domain. Approve the browser prompt for each site you want to track. Reload the extension after rebuilding.
 
+Use **Theo dõi** to choose a scope:
+
+- **Các site đã bật** applies limits to tabs on authorized sites.
+- **Chỉ tab đã chọn** applies limits to the browser tabs you explicitly add. Open a tab on an authorized site, then click **Chọn tab này** in the popup. Open the selected-tab list to see or remove entries. New tabs on the same site are excluded. Closing a selected tab, navigating to another hostname, or revoking its site permission removes it. The mode stays selected after a browser restart and the tab list starts empty.
+
 | Preset | Counts | Limit |
 | --- | --- | --- |
 | Facebook | Trusted interaction in the foreground, with 90 seconds of grace | 10 minutes of use, then 30 minutes of cooldown |
