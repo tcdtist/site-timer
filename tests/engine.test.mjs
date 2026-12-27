@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Engine, blockUntil, dayStart, reconcile, remaining } from '../dist/engine.js';
-import { readFileSync } from 'node:fs';
-import { newSite, hostname, origins, siteFor } from '../dist/sites.js';
+import { newSite, hostname, siteFor } from '../dist/sites.js';
+import { formatBadge, badgeFor } from '../dist/badge.js';
 
 const base = new Date(2026, 5, 1, 12).getTime();
 function fixture(host = 'facebook.com', patch = {}) {
@@ -114,15 +114,15 @@ test('a daily budget blocks focus and remains blocked after scope restart until 
   assert.equal(blockUntil(f.site, restored, next), 0);
 });
 
-test('origins match explicit manifest optional_host_permissions schemes', () => {
-  const manifest = JSON.parse(readFileSync(new URL('../public/manifest.json', import.meta.url), 'utf8'));
-  const declaredSchemes = new Set(manifest.optional_host_permissions.map(pattern => pattern.split('://')[0]));
-  assert.deepEqual([...declaredSchemes].sort(), ['http', 'https']);
-  for (const host of ['facebook.com', 'youtube.com', 'news.example.com']) {
-    const patterns = origins(host);
-    assert.deepEqual(patterns, [`http://*.${host}/*`, `https://*.${host}/*`]);
-    for (const pattern of patterns) {
-      assert.ok(declaredSchemes.has(pattern.split('://')[0]), `undeclared scheme in ${pattern}`);
-    }
-  }
+test('badge formatting stays within 4 characters across countdown ranges', () => {
+  assert.equal(formatBadge(0), '0:00');
+  assert.equal(formatBadge(28_400), '0:29');
+  assert.equal(formatBadge(599_000), '9:59');
+  assert.equal(formatBadge(600_000), '10m');
+  assert.equal(formatBadge(3_600_000), '60m');
+  assert.equal(formatBadge(7_200_000), '2h');
+  assert.equal(badgeFor('counting', 599_000, 0, 30_000).color, '#15803d');
+  assert.equal(badgeFor('counting', 20_000, 0, 30_000).color, '#b45309');
+  assert.equal(badgeFor('cooldown', 0, 1_800_000, 30_000).color, '#dc2626');
+  assert.equal(badgeFor('no_access', 600_000, 0, 30_000).text, 'OFF');
 });

@@ -1,6 +1,6 @@
+import { badgeFor, type SiteStatus } from './badge.js';
 import { Engine, blockUntil, maxGap, reconcile, remaining, type Pulse, type Usage } from './engine.js';
-import { hostname, newSite, origins, settingsPatch, siteFor, warningMs, type Site } from './sites.js';
-
+import { hostname, minute, newSite, origins, settingsPatch, siteFor, warningMs, type Site } from './sites.js';
 import { domain, TabScope, type TrackingMode } from './tab-scope.js';
 
 type State = { sites: Site[]; usage: Record<string, Usage>; mode?: TrackingMode };
@@ -12,6 +12,7 @@ type PopupMessage = { type: 'view' } | { type: 'add' | 'remove'; host: string } 
 const storageKey = 'timefence';
 const engine = new Engine();
 const picks = new TabScope();
+const popupPorts = new Map<chrome.runtime.Port, number>();
 let state: State;
 let granted = new Set<string>();
 let queue: Promise<unknown> = Promise.resolve();
@@ -41,6 +42,123 @@ function hostFrom(url?: string) {
   return url ? hostname(url) : undefined;
 }
 
+function isExemptUrl(url?: string) {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return /(^|\.)facebook\.com\.?$/i.test(parsed.hostname) &&
+      /^\/messages(?:\/|$)/i.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function isPopupOpenForWindow(windowId: number) {
+  for (const id of popupPorts.values()) {
+    if (id === windowId) return true;
+  }
+  return false;
+}
+
+function budgetTotalMs(site: Site, usage: Usage, blocked: number) {
+  if (blocked > 0) {
+    if (usage.cooldownUntil === blocked) return site.cooldown * minute;
+    return site.daily * minute;
+  }
+  if (site.limit === 'session') return site.session * minute;
+  if (site.limit === 'daily') return site.daily * minute;
+  const sessionLeft = site.session * minute - usage.session;
+  const dailyLeft = site.daily * minute - usage.daily;
+  return sessionLeft <= dailyLeft ? site.session * minute : site.daily * minute;
+}
+
+function classifySite(
+  site: Site,
+  usage: Usage,
+  now: number,
+  activeTab: chrome.tabs.Tab | undefined,
+  winFocused: boolean,
+  idle: `${chrome.idle.IdleState}`,
+): { status: SiteStatus; blocked: number; left: number; totalMs: number; onCurrentTab: boolean } {
+  const activeHost = hostFrom(activeTab?.url);
+  const activeSite = activeHost ? siteFor(state.sites, activeHost) : undefined;
+  const onCurrentTab = activeSite?.host === site.host;
+  const exempt = onCurrentTab && isExemptUrl(activeTab?.url);
+  const blocked = blockUntil(site, usage, now);
+  const left = remaining(site, usage);
+  const totalMs = budgetTotalMs(site, usage, blocked);
+
+  let status: SiteStatus;
+  if (!granted.has(site.host)) {
+    status = 'no_access';
+  } else if (exempt) {
+    status = 'exempt';
+  } else if (blocked > now) {
+    status = usage.cooldownUntil >= blocked ? 'cooldown' : 'daily_limit';
+  } else if (idle === 'locked') {
+    status = 'locked';
+  } else if (onCurrentTab && state.mode === 'tabs' &&
+             (activeTab?.id === undefined || !picks.includes(activeTab.id, domain(activeTab.url), site.host))) {
+    status = 'unselected_tab';
+  } else if (onCurrentTab && winFocused && engine.active(site.host)) {
+    status = 'counting';
+  } else if (!onCurrentTab || !winFocused) {
+    status = 'other_tab';
+  } else if (site.method === 'interaction') {
+    status = 'waiting_interaction';
+  } else if (site.method === 'media') {
+    status = 'waiting_media';
+  } else {
+    status = 'counting';
+  }
+  return { status, blocked, left, totalMs, onCurrentTab };
+}
+
+async function applyTabBadge(
+  tabId: number | undefined,
+  url: string | undefined,
+  status?: SiteStatus,
+  left = 0,
+  blocked = 0,
+  now = Date.now(),
+) {
+  if (tabId === undefined) return;
+  try {
+    const host = hostFrom(url);
+    const site = host ? siteFor(state.sites, host) : undefined;
+    if (!site || !status) {
+      await chrome.action.setBadgeText({ tabId, text: '' });
+      return;
+    }
+    const { text, color } = badgeFor(status, left, Math.max(0, blocked - now), warningMs);
+    await Promise.all([
+      chrome.action.setBadgeText({ tabId, text }),
+      chrome.action.setBadgeBackgroundColor({ tabId, color }),
+      chrome.action.setBadgeTextColor({ tabId, color: '#ffffff' }),
+    ]);
+  } catch { /* Tab may have closed between query and badge update. */ }
+}
+
+async function refreshActiveBadge() {
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (!tab?.id) return;
+  const host = hostFrom(tab.url);
+  const site = host ? siteFor(state.sites, host) : undefined;
+  if (!site) {
+    await applyTabBadge(tab.id, tab.url);
+    return;
+  }
+  const now = Date.now();
+  const [win, idle] = await Promise.all([
+    chrome.windows.get(tab.windowId).catch(() => undefined),
+    chrome.idle.queryState(60),
+  ]);
+  const usage = reconcile(site, state.usage[site.host] && { ...state.usage[site.host] }, now);
+  const winActive = !!win && (win.focused || isPopupOpenForWindow(win.id!));
+  const info = classifySite(site, usage, now, tab, winActive, idle);
+  await applyTabBadge(tab.id, tab.url, info.status, info.left, info.blocked, now);
+}
+
 async function syncScripts(inject: boolean) {
   const previousOrigins = [...granted].flatMap(origins);
   const permitted = await Promise.all(state.sites.map(async ({ host }) =>
@@ -57,16 +175,19 @@ async function syncScripts(inject: boolean) {
   if (!inject) return;
   if (state.mode === 'tabs') {
     await Promise.all(picks.list().map(({ id }) => reconcileTab(id)));
+    await refreshActiveBadge();
     return;
   }
   const urls = [...new Set([...previousOrigins, ...matches])];
-  if (!urls.length) return;
-  const tabs = await chrome.tabs.query({ url: urls });
-  await Promise.all(tabs.map(async tab => {
-    if (tab.id === undefined) return;
-    if (eligible(tab.id, tab.url) && !tab.discarded) await injectTab(tab.id);
-    else await stopTab(tab.id);
-  }));
+  if (urls.length) {
+    const tabs = await chrome.tabs.query({ url: urls });
+    await Promise.all(tabs.map(async tab => {
+      if (tab.id === undefined) return;
+      if (eligible(tab.id, tab.url) && !tab.discarded) await injectTab(tab.id);
+      else await stopTab(tab.id);
+    }));
+  }
+  await refreshActiveBadge();
 }
 
 function eligible(id: number, url?: string) {
@@ -96,7 +217,7 @@ async function reconcileTab(id: number, inject = true) {
 }
 
 async function scopeView(msg: ScopeMessage) {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   const host = domain(tab?.url);
   const normalized = hostFrom(tab?.url);
   const site = normalized && siteFor(state.sites, normalized);
@@ -115,6 +236,7 @@ async function scopeView(msg: ScopeMessage) {
         const ids = new Set([...previous.map(pick => pick.id), ...open.flatMap(t => t.id === undefined ? [] : [t.id])]);
         await Promise.all([...ids].map(stopTab));
       }
+      await refreshActiveBadge();
     }
   } else if (msg.type === 'pick') {
     if (state.mode !== 'tabs' || !canPick || tab.id !== msg.id) {
@@ -122,10 +244,12 @@ async function scopeView(msg: ScopeMessage) {
     }
     await picks.set({ id: msg.id, host, site: site.host });
     await injectTab(msg.id);
+    await refreshActiveBadge();
   } else if (msg.type === 'unpick') {
     if (!picks.get(msg.id)) throw Error('This tab is no longer selected.');
     await picks.remove(msg.id);
     await stopTab(msg.id);
+    await refreshActiveBadge();
   }
   return {
     mode: state.mode ?? 'sites',
@@ -141,7 +265,10 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
   const host = domain(sender.url);
   if (tabId === undefined || sender.frameId !== 0) return disabled;
   const site = eligible(tabId, sender.url);
-  if (!site) return disabled;
+  if (!site) {
+    await applyTabBadge(tabId, sender.url);
+    return disabled;
+  }
   const now = Date.now();
   if (!Number.isSafeInteger(msg.seq) || !Number.isSafeInteger(msg.at) ||
       msg.at > now || now - msg.at > maxGap) return;
@@ -150,8 +277,11 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
   ]);
   if (ticket !== generation || domain(tab.pendingUrl ?? tab.url) !== domain(sender.url) ||
       !eligible(tabId, tab.url) || tab.windowId !== win.id) return;
+
+  // Keep counting when the user opened the TimeFence popup bubble on this window.
+  const winActive = win.focused || isPopupOpenForWindow(win.id!);
   let usage = state.usage[site.host];
-  if (tab.active && !tab.discarded && win.focused && idle !== 'locked' && ticket === generation) {
+  if (tab.active && !tab.discarded && winActive && idle !== 'locked' && ticket === generation) {
     const before = JSON.stringify(usage);
     usage = engine.sample(site, {
       ...msg, source: `${tabId}:${sender.documentId ?? ''}`, host: site.host,
@@ -168,6 +298,17 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
   usage = reconcile(site, usage && { ...usage }, now);
   const blocked = msg.exempt ? 0 : blockUntil(site, usage, now);
   const left = remaining(site, usage);
+  if (tab.active) {
+    const status: SiteStatus = msg.exempt ? 'exempt'
+      : blocked > now ? (usage.cooldownUntil >= blocked ? 'cooldown' : 'daily_limit')
+      : idle === 'locked' ? 'locked'
+      : winActive && engine.active(site.host) ? 'counting'
+      : !winActive ? 'other_tab'
+      : site.method === 'interaction' ? 'waiting_interaction'
+      : site.method === 'media' ? 'waiting_media'
+      : 'counting';
+    await applyTabBadge(tabId, tab.url, status, left, blocked, now);
+  }
   return {
     enabled: true, media: site.method === 'media', blockUntil: blocked,
     warningSeconds: !msg.exempt && !blocked && left <= warningMs ? Math.ceil(left / 1000) : 0,
@@ -207,20 +348,53 @@ async function popup(msg: PopupMessage) {
     }
     await persist();
     if (msg.type === 'add' || msg.type === 'remove') await syncScripts(true);
+    else await refreshActiveBadge();
   }
-  return state.sites.map(site => {
+  const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const [win, idle] = await Promise.all([
+    activeTab?.windowId !== undefined ? chrome.windows.get(activeTab.windowId).catch(() => undefined) : undefined,
+    chrome.idle.queryState(60),
+  ]);
+  const winActive = !!win && (win.focused || isPopupOpenForWindow(win.id!));
+  const views = state.sites.map(site => {
     const usage = reconcile(site, state.usage[site.host] && { ...state.usage[site.host] }, now);
+    const info = classifySite(site, usage, now, activeTab, winActive, idle);
     return {
-      ...site, granted: granted.has(site.host), remaining: remaining(site, usage),
-      blockUntil: blockUntil(site, usage, now), active: engine.active(site.host),
+      ...site,
+      granted: granted.has(site.host),
+      remaining: info.left,
+      blockUntil: info.blocked,
+      active: info.status === 'counting',
+      status: info.status,
+      totalMs: info.totalMs,
+      onCurrentTab: info.onCurrentTab,
     };
   });
+  const activeView = views.find(v => v.onCurrentTab);
+  if (activeTab?.id !== undefined) {
+    await applyTabBadge(activeTab.id, activeTab.url, activeView?.status, activeView?.remaining, activeView?.blockUntil, now);
+  }
+  return views;
 }
 
 function invalidate() {
   generation++;
   engine.interrupt();
 }
+
+chrome.runtime.onConnect.addListener(port => {
+  if (port.name !== 'timefence-popup' || port.sender?.url !== chrome.runtime.getURL('popup.html')) return;
+  popupPorts.set(port, -1);
+  port.onMessage.addListener(msg => {
+    if (msg && typeof msg.windowId === 'number') {
+      popupPorts.set(port, msg.windowId);
+    }
+  });
+  port.onDisconnect.addListener(() => {
+    popupPorts.delete(port);
+    void enqueue(refreshActiveBadge).catch(() => undefined);
+  });
+});
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg || sender.id !== chrome.runtime.id) return;
@@ -250,7 +424,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   return true;
 });
 
-chrome.tabs.onActivated.addListener(invalidate);
+chrome.tabs.onActivated.addListener(() => {
+  invalidate();
+  void enqueue(refreshActiveBadge).catch(() => undefined);
+});
 function dropTab(id: number) {
   invalidate();
   if (!state || picks.get(id)) void enqueue(() => picks.remove(id)).catch(console.error);
@@ -261,13 +438,21 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
   if (tab.active && (change.status === 'loading' || change.discarded !== undefined)) invalidate();
   const changedDocument = change.status === 'loading' || change.status === 'complete';
   if (!change.url && !changedDocument) return;
-  if (state && (state.mode !== 'tabs' || !picks.get(id))) return;
   void enqueue(async () => {
     if (state.mode === 'tabs' && picks.get(id)) await reconcileTab(id, change.status === 'complete');
+    if (tab.active) await refreshActiveBadge();
   }).catch(console.error);
 });
-chrome.windows.onFocusChanged.addListener(invalidate);
-chrome.idle.onStateChanged.addListener(invalidate);
+chrome.windows.onFocusChanged.addListener(windowId => {
+  // Opening the toolbar popup on macOS shifts OS focus briefly; keep the timer live while the popup is open.
+  if (windowId === chrome.windows.WINDOW_ID_NONE && popupPorts.size > 0) return;
+  invalidate();
+  void enqueue(refreshActiveBadge).catch(() => undefined);
+});
+chrome.idle.onStateChanged.addListener(() => {
+  invalidate();
+  void enqueue(refreshActiveBadge).catch(() => undefined);
+});
 function refresh() {
   invalidate();
   void enqueue(() => syncScripts(true)).catch(console.error);

@@ -1,7 +1,14 @@
 import { hostname, origins, type Site } from './sites.js';
+import type { SiteStatus } from './badge.js';
 
 export type SiteView = Site & {
-  remaining: number; blockUntil: number; granted: boolean; active: boolean;
+  remaining: number;
+  blockUntil: number;
+  granted: boolean;
+  active: boolean;
+  status: SiteStatus;
+  totalMs: number;
+  onCurrentTab: boolean;
 };
 
 export async function request<T = SiteView[]>(message: object): Promise<T> {
@@ -15,6 +22,6 @@ export function grant(host: string) {
 }
 
 export async function currentHost() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   return tab?.url ? hostname(tab.url) : undefined;
 }

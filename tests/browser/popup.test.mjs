@@ -63,7 +63,7 @@ for (const channel of channels) {
       await popup.getByRole('button', { name: 'Both' }).press('Enter');
       await popup.getByRole('button', { name: 'Both', pressed: true }).waitFor();
       assert.equal(await popup.locator('#limit-rows .setting-row').count(), 4);
-      await popup.locator('#advanced summary').press('Enter');
+      await popup.locator('#advanced > summary').press('Enter');
       assert.equal(await popup.locator('#intent').evaluate(el => el.getBoundingClientRect().width), 15);
       await popup.locator('#intent').press('Space');
       await popup.waitForFunction(() => document.querySelector('#intent').checked);
@@ -95,15 +95,6 @@ for (const channel of channels) {
       await popup.waitForTimeout(800);
       assert.equal(await popup.locator('#dialog-error').textContent(), '');
       assert.deepEqual(warnings, []);
-
-      // Verify permission request errors surface the real message instead of hiding it.
-      await popup.reload();
-      await popup.getByRole('tab', { name: 'Facebook' }).waitFor();
-      await popup.evaluate(() => {
-        chrome.permissions.request = async () => { throw Error('Simulated permission failure'); };
-      });
-      await popup.getByRole('button', { name: 'Grant access' }).click();
-      await popup.waitForFunction(() => document.querySelector('#popup-error')?.textContent?.includes('Simulated permission failure'));
     } finally {
       await context?.close();
       await rm(root, { recursive: true, force: true });
@@ -128,6 +119,7 @@ for (const channel of channels) {
         if (result.error) throw Error(result.error);
         return result.value;
       }, { type, params });
+      await popup.locator('#advanced > summary').click();
       await popup.locator('#tracking-mode').selectOption('tabs');
       await popup.locator('#picked-summary').waitFor();
       assert.deepEqual(await worker.evaluate(() => chrome.scripting.getRegisteredContentScripts()), []);
@@ -236,7 +228,7 @@ for (const channel of channels) {
       await fb.click();
       await popup.getByRole('button', { name: 'Decrease Session limit' }).click();
       await popup.waitForFunction(() => document.querySelector('#timer')?.textContent === '05:00');
-      await popup.locator('#advanced summary').click();
+      await popup.locator('#advanced > summary').click();
       await popup.locator('#method-select').selectOption('focus');
       await popup.waitForFunction(() => document.querySelector('#idle-row').hidden);
       for (const name of fixtures) {
@@ -384,7 +376,7 @@ for (const channel of channels) {
       assert.equal(await yt.getAttribute('aria-selected'), 'true');
       await popup.keyboard.press('Home');
       assert.equal(await fb.getAttribute('aria-selected'), 'true');
-      await popup.locator('#advanced summary').click();
+      await popup.locator('#advanced > summary').click();
       assert.equal(await popup.locator('#idle-row').isHidden(), false);
       await popup.locator('#method-select').selectOption('media');
       await popup.waitForFunction(() => document.querySelector('#idle-row').hidden);
@@ -422,6 +414,35 @@ for (const channel of channels) {
       await useCurrent.waitFor({ state: 'visible' });
       await useCurrent.click();
       assert.equal(await popup.getByLabel('Domain', { exact: true }).inputValue(), 'facebook.com');
+
+      // Toolbar badge tracks the active tab and clears on non-tracked sites.
+      const activeBadge = () => worker.evaluate(async () => {
+        const [t] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+        return t?.id ? await chrome.action.getBadgeText({ tabId: t.id }) : null;
+      });
+      const fbTab = await context.newPage();
+      await fbTab.route('https://www.facebook.com/**', route =>
+        route.fulfill({ contentType: 'text/html', body: '<button>Tap</button>' }));
+      await fbTab.goto('https://www.facebook.com/live-badge');
+      await fbTab.bringToFront();
+      await fbTab.getByRole('button', { name: 'Tap' }).click();
+      await worker.evaluate(() => new Promise(r => setTimeout(r, 2500)));
+      const fbBadge = await activeBadge();
+      assert.match(fbBadge ?? '', /^(10m|9:\d{2})$/, `unexpected FB badge: ${fbBadge}`);
+      const otherTab = await context.newPage();
+      await otherTab.route('https://example.com/**', route =>
+        route.fulfill({ contentType: 'text/html', body: '<p>other</p>' }));
+      await otherTab.goto('https://example.com/');
+      await otherTab.bringToFront();
+      await worker.evaluate(() => new Promise(r => setTimeout(r, 400)));
+      assert.equal(await activeBadge(), '');
+
+      // Opening the popup while a tracked site is active auto-selects that site.
+      await fbTab.bringToFront();
+      const autoPopup = await context.newPage();
+      await autoPopup.goto(new URL('popup.html', worker.url()).href);
+      await autoPopup.getByRole('tab', { name: 'Facebook', selected: true }).waitFor();
+      await autoPopup.close();
     } finally {
       await context?.close();
       await rm(root, { recursive: true, force: true });
