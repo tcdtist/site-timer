@@ -504,9 +504,14 @@
     dialog.showModal();
   }
 
+  function stopTimer() {
+    clearInterval(timer);
+    timer = undefined;
+  }
+
   function stop() {
     controller.abort();
-    clearInterval(timer);
+    stopTimer();
     chrome.runtime.onMessage.removeListener(receive);
     delete scope.timeFenceRefresh;
     closeDialog();
@@ -515,7 +520,7 @@
 
   function receive(message: { type?: string }) {
     if (message.type === 'stop') stop();
-    if (message.type === 'refresh') void pulse();
+    if (message.type === 'refresh') schedule();
   }
 
   async function pulse() {
@@ -545,6 +550,10 @@
       if (!value.enabled) { stop(); return; }
       media = value.media === true;
       if (epoch === intentEpoch && typeof value.intentReady === 'boolean') intentReady = value.intentReady;
+      if (value.keepAlive === false) stopTimer();
+      else if (value.keepAlive === true && !timer && document.visibilityState === 'visible') {
+        timer = setInterval(() => void pulse(), 1000);
+      }
       if (!visible || exempt) { closeDialog(); setWarning(0); return; }
       const left = Math.ceil((value.blockUntil - Date.now()) / 1000);
       if (left > 0) {
@@ -579,11 +588,12 @@
     if (event.isTrusted && !dialog && document.visibilityState === 'visible' && document.hasFocus()) {
       const now = Date.now();
       if (now - lastInput >= 250) lastInput = now;
+      if (!timer) schedule();
     }
   }
 
   function schedule() {
-    clearInterval(timer);
+    stopTimer();
     if (document.visibilityState === 'visible') timer = setInterval(() => void pulse(), 1000);
     void pulse();
   }
@@ -611,6 +621,9 @@
       schedule();
     }, { signal });
     window.addEventListener('pageshow', schedule, { signal });
+    window.addEventListener('focus', () => {
+      if (!timer && document.visibilityState === 'visible') schedule();
+    }, { signal });
     window.addEventListener('popstate', () => void pulse(), { signal });
     scope.timeFenceRefresh = () => void pulse();
     schedule();
