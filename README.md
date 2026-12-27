@@ -1,44 +1,61 @@
 # TimeFence
 
-Local website time limits for Chrome and Edge. Manifest V3, pure TypeScript, no accounts, no backend, no telemetry. Limits and usage stay separate in each browser profile.
+Local website time limits for Chrome and Edge. Manifest V3, pure TypeScript, zero accounts, zero backend, zero telemetry. Each browser profile keeps its own limits and usage locally.
 
-| Light (default) | Dark (selected-tab scope) |
-| --- | --- |
-| ![TimeFence popup in light mode showing Facebook session limit](docs/screenshots/popup-light.png) | ![TimeFence popup in dark mode showing YouTube daily limit and selected-tab scope](docs/screenshots/popup-dark.png) |
+## Screenshots
+
+| Facebook (light, collapsed) | YouTube (dark, collapsed) | Expanded (limit, options & purpose counts) |
+| --- | --- | --- |
+| ![TimeFence popup in light mode showing Facebook session limit](docs/screenshots/popup-light.png) | ![TimeFence popup in dark mode showing YouTube daily limit](docs/screenshots/popup-youtube-dark.png) | ![TimeFence popup in dark mode with Limit, Options, and Purpose counts expanded](docs/screenshots/popup-dark-expanded.png) |
+
+| Purpose prompt | 30-second draft warning | Cooldown overlay |
+| --- | --- | --- |
+| ![TimeFence in-page purpose prompt with quick chips and custom reason input](docs/screenshots/intent-modal.png) | ![TimeFence bottom-right toast warning with 18 seconds remaining](docs/screenshots/warning-toast.png) | ![TimeFence cooldown overlay preserving open drafts underneath](docs/screenshots/block-modal.png) |
+
+*All screenshots were captured from the built unpacked extension in an isolated Chromium profile.*
 
 ## Install and usage
 
 Requires Node 22+ and npm.
 
-1. Build the extension:
-   ```sh
-   npm ci
-   npm run build
-   ```
-2. Open `chrome://extensions` or `edge://extensions`, enable **Developer mode**, select **Load unpacked**, and choose `dist/`.
-3. Open TimeFence and click **Grant access** for a preset, or **+** to add a domain. Approve the browser prompt for each site you want to track. Reload the extension after rebuilding.
+```sh
+npm ci
+npm run build
+```
 
-Use **Tracking** to choose a scope:
+1. Open `chrome://extensions` or `edge://extensions` and enable **Developer mode**.
+2. Click **Load unpacked** and select `dist/`.
+3. Open TimeFence, click **Grant access** for a preset (or **+** to add any domain), and approve the browser prompt.
+4. Reload the extension in `chrome://extensions` after rebuilding.
 
-- **Enabled sites** applies limits to tabs on authorized sites.
-- **Selected tabs only** applies limits to the browser tabs you explicitly add. Open a tab on an authorized site, then click **Select this tab** in the popup. Open the selected-tab list to view or remove entries. New tabs on the same site are excluded. Closing a selected tab, navigating to another hostname, or revoking its site permission removes it. The mode stays selected after a browser restart, and the tab list starts empty.
+The toolbar icon shows a live per-tab badge: green while counting (`9:58`, `10m`, `60m`), amber at 30 seconds or when access is missing (`OFF`), red during cooldown or after hitting a daily limit, and blank on untracked sites. Opening the popup auto-selects the active tab's site and keeps the countdown running live.
+
+### Default presets
 
 | Preset | Counts | Default limit |
 | --- | --- | --- |
-| Facebook | Trusted foreground interaction, with 90s idle grace | 10 min active, then 30 min cooldown |
-| YouTube | Visible, advancing foreground video (including muted) | 60 min per day, reset at 06:00 local time |
+| Facebook | Trusted foreground interaction (90s idle grace) | 10 min active, then 30 min cooldown |
+| YouTube | Visible, advancing foreground video (including muted) | 60 min/day, resets at 06:00 local time |
 
-Short visits carry over. Facebook `/messages` routes and `messenger.com` are exempt. Custom sites can count interaction, advancing video, or focused tab time, with session limits, daily limits, or both. The optional **Ask purpose when opening** prompt discards your choice immediately.
+Short visits carry over across tab switches and browser restarts. Facebook `/messages` routes and `messenger.com` are exempt.
 
-Drag pinned tabs or press `Alt+Left`/`Alt+Right` to reorder. **Unpin** hides a site tab without deleting its limit; use the **All sites** menu to restore or remove a limit. TimeFence warns before blocking and uses an in-page dialog so open documents and drafts stay intact (sites can still expire drafts independently).
+### Controls
+
+- **Limit** (collapsed by default with inline summary): choose **Session**, **Daily**, or **Both**, and adjust durations or reset hour.
+- **Options** (collapsed by default):
+  - **Tracking**: switch between **Enabled sites** (all tabs on granted domains) and **Selected tabs only** (track specific tabs via **Track this tab**; new tabs stay excluded, and closing, navigating away, or restarting clears the list).
+  - **Counting method**: **When interacting**, **While watching video**, or **While tab is focused**.
+  - **Pause after**: idle grace period for interaction mode (30–180 sec).
+  - **Ask purpose when opening**: shows a pause-and-reflect prompt with preset chips and an optional custom reason input.
+- **Reorder & manage**: drag pinned tabs or press `Alt+Left`/`Alt+Right`. **Unpin** hides a tab without removing its limit; open the **All sites** menu to restore or remove limits.
 
 ## Privacy
 
-- Requests host permission only on a user gesture when you enable or add a site.
-- Stores settings, counters, and cooldown timestamps locally via `chrome.storage.local` (trusted contexts only).
+- Requests host access strictly on a user gesture using explicit `http://*.<host>/*` and `https://*.<host>/*` patterns.
+- Stores settings, counters, cooldown timestamps, and anonymous purpose category counts locally in `chrome.storage.local` (`TRUSTED_CONTEXTS` only).
 - Keeps selected tab IDs in session storage (`chrome.storage.session`).
-- Never stores page titles, URL paths, typed input, or prompt choices.
-- Makes no outbound network requests and uses no analytics or cloud sync.
+- Never stores page titles, URL paths, or typed input — custom reason text is discarded immediately and increments only the `Custom` counter (clearable anytime under **Options**).
+- Makes zero outbound requests and uses no accounts, analytics, or cloud sync.
 
 ## Verify and package
 
@@ -50,18 +67,27 @@ npm run test:browser
 (cd dist && zip -r ../timefence.zip .)
 ```
 
-On macOS, add installed channels with `BROWSER_CHANNELS=chromium,msedge npm run test:browser`.
+On macOS, include installed Edge and Chromium channels with `BROWSER_CHANNELS=chromium,msedge npm run test:browser`.
 
-The browser suite loads the built MV3 extension in a fresh, isolated profile. It verifies permission-free startup with the unmodified manifest and uses a temporary copy with preauthorized fixture domains to exercise live counting, selected-tab isolation, draft preservation, and `/messages` exemption. The screenshots above were captured from that isolated test profile.
+The test suite covers deterministic fake-clock boundaries (`599/600s`, `1799/1800s`, `06:00` local reset, DST transitions, duplicate/lost pulses), unmodified permission-free startup, selected-tab observer isolation, active-tab badge updates, closed-shadow purpose-prompt privacy, draft preservation, and `/messages` exemption.
 
 ## Layout
 
-- `src/engine.ts`: deterministic budget accounting and local-calendar reset logic.
-- `src/worker.ts`: single state writer, permission syncing, and message routing.
-- `src/content.ts`: foreground observers, warnings, and in-page blocking/intent dialogs.
-- `src/tab-scope.ts`: session-scoped selected-tab registry.
-- `src/popup.ts`, `src/popup-client.ts`, `public/`: 344 px system-native popup and local icons.
-- `tests/`: unit and unpacked MV3 browser tests.
-- `.github/workflows/ci.yml`: clean install, private-file guard, unit checks, and Chromium browser suite.
+```text
+src/
+  badge.ts         # 4-character toolbar badge formatting and state colors
+  content.ts       # Standalone foreground observer, warning toast, and closed-shadow modals
+  engine.ts        # Deterministic interval accounting and local-calendar reset logic
+  popup-client.ts  # Popup messaging and permission-request helpers
+  popup.ts         # macOS-native popup state, live countdown, and tab-scope controls
+  sites.ts         # Domain normalization, origin patterns, and purpose bucket types
+  tab-scope.ts     # Session-scoped selected-tab registry
+  worker.ts        # Single state writer, badge updates, and message routing
+public/            # MV3 manifest, popup HTML/CSS, and local hourglass icons
+tests/             # Unit and unpacked MV3 Chromium/Edge browser tests
+docs/screenshots/  # Isolated-profile captures used in this README
+```
 
-Licensed under the [MIT License](LICENSE).
+## License
+
+MIT — see [LICENSE](LICENSE). Fork and modify freely.

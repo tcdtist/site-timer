@@ -23,10 +23,10 @@
     </nav>
     <p id="popup-error" class="popup-error" role="alert"></p>
     <div id="panel" role="tabpanel" hidden>
-      <section class="summary" id="summary-card" data-state="paused">
+      <section class="card summary" id="summary-card" data-state="paused">
         <div class="host-row">
           <div id="hostname" class="hostname">facebook.com</div>
-          <span id="this-tab-chip" class="chip" hidden>This tab</span>
+          <span id="this-tab-chip" class="chip" hidden>Current tab</span>
         </div>
         <output class="timer" id="timer">—</output>
         <div class="progress-track" aria-hidden="true">
@@ -41,57 +41,74 @@
           <button id="pick-tab" class="primary" type="button" hidden></button>
         </div>
       </section>
-      <section class="settings" aria-labelledby="limit-heading">
-        <div class="settings-head">
-          <h2 id="limit-heading">Limit</h2>
-          <div class="segments" role="group" aria-label="Limit type">
-            <button data-limit="session" aria-pressed="true">Session</button>
-            <button data-limit="daily" aria-pressed="false">Daily</button>
-            <button data-limit="both" aria-pressed="false">Both</button>
+      <div class="card group">
+        <details class="settings" id="limit-details">
+          <summary class="section-summary" id="limit-heading">
+            <span>Limit</span>
+            <span id="limit-summary-value" class="summary-meta"></span>
+          </summary>
+          <div class="group-body">
+            <div class="segments" role="group" aria-label="Limit type">
+              <button data-limit="session" aria-pressed="true">Session</button>
+              <button data-limit="daily" aria-pressed="false">Daily</button>
+              <button data-limit="both" aria-pressed="false">Both</button>
+            </div>
+            <div class="setting-rows" id="limit-rows"></div>
           </div>
-        </div>
-        <div class="setting-rows" id="limit-rows"></div>
-      </section>
-      <details class="method" id="advanced">
-        <summary id="method-heading">Options</summary>
-        <div class="tracking-row">
-          <label for="tracking-mode">Tracking</label>
-          <div class="select-wrap compact">
-            <select id="tracking-mode" disabled>
-              <option value="sites">Enabled sites</option>
-              <option value="tabs">Selected tabs only</option>
-            </select>
+        </details>
+        <details class="method" id="advanced">
+          <summary id="method-heading">Options</summary>
+          <div class="group-body">
+            <div class="tracking-row">
+              <label for="tracking-mode">Tracking</label>
+              <div class="select-wrap compact">
+                <select id="tracking-mode" disabled>
+                  <option value="sites">Enabled sites</option>
+                  <option value="tabs">Selected tabs only</option>
+                </select>
+              </div>
+            </div>
+            <div id="tab-scope" hidden>
+              <p id="tab-status" role="status"></p>
+              <details id="picked-tabs">
+                <summary id="picked-summary"></summary>
+                <ul id="picked-list"></ul>
+              </details>
+            </div>
+            <div class="option-row">
+              <label for="method-select">Counting method</label>
+              <div class="select-wrap compact">
+                <select id="method-select">
+                  <option value="interaction">When interacting</option>
+                  <option value="media">While watching video</option>
+                  <option value="focus">While tab is focused</option>
+                </select>
+              </div>
+            </div>
+            <div class="idle-row" id="idle-row">
+              <label for="idle-select">Pause after</label>
+              <div class="select-wrap compact">
+                <select id="idle-select">
+                  <option value="30">30 sec</option>
+                  <option value="60">60 sec</option>
+                  <option value="90">90 sec</option>
+                  <option value="120">120 sec</option>
+                  <option value="180">180 sec</option>
+                </select>
+              </div>
+            </div>
+            <label class="intent-row"><input id="intent" type="checkbox"> Ask purpose when opening</label>
+            <div class="intent-stats" id="intent-stats" hidden>
+              <div class="intent-stats-head">
+                <span>Purpose counts</span>
+                <button type="button" id="clear-intents" class="link-btn">Clear</button>
+              </div>
+              <div class="intent-pills" id="intent-pills"></div>
+              <p class="privacy-hint">Category counts only. Custom text is never saved.</p>
+            </div>
           </div>
-        </div>
-        <div id="tab-scope" hidden>
-          <p id="tab-status" role="status"></p>
-          <details id="picked-tabs">
-            <summary id="picked-summary"></summary>
-            <ul id="picked-list"></ul>
-          </details>
-        </div>
-        <label class="field-label" for="method-select">Counting method</label>
-        <div class="select-wrap">
-          <select id="method-select">
-            <option value="interaction">When interacting</option>
-            <option value="media">While watching video</option>
-            <option value="focus">While tab is focused</option>
-          </select>
-        </div>
-        <div class="idle-row" id="idle-row">
-          <label for="idle-select">Pause after</label>
-          <div class="select-wrap compact">
-            <select id="idle-select">
-              <option value="30">30 sec</option>
-              <option value="60">60 sec</option>
-              <option value="90">90 sec</option>
-              <option value="120">120 sec</option>
-              <option value="180">180 sec</option>
-            </select>
-          </div>
-        </div>
-        <label class="intent-row"><input id="intent" type="checkbox"> Ask purpose when opening</label>
-      </details>
+        </details>
+      </div>
     </div>
     <div id="empty" class="empty" hidden>
       <p>No sites yet.</p>
