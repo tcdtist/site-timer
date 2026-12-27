@@ -2,9 +2,9 @@
 
 Local website time limits for Chrome and Edge. Manifest V3, pure TypeScript, no accounts, no backend, no telemetry. Limits and usage stay separate in each browser profile.
 
-| Light (default) | Dark (selected-tab scope) |
-| --- | --- |
-| ![TimeFence popup in light mode showing Facebook session limit](docs/screenshots/popup-light.png) | ![TimeFence popup in dark mode showing YouTube daily limit and selected-tab scope](docs/screenshots/popup-dark.png) |
+| Light (compact default) | Dark (options & purpose counts) | Purpose prompt |
+| --- | --- | --- |
+| ![TimeFence popup in light mode with collapsed Limit section](docs/screenshots/popup-light.png) | ![TimeFence popup in dark mode showing Options and anonymous purpose counts](docs/screenshots/popup-dark.png) | ![TimeFence in-page purpose prompt with quick chips and custom reason input](docs/screenshots/intent-modal.png) |
 
 ## Install and usage
 
@@ -28,7 +28,7 @@ Use **Tracking** to choose a scope:
 | Facebook | Trusted foreground interaction, with 90s idle grace | 10 min active, then 30 min cooldown |
 | YouTube | Visible, advancing foreground video (including muted) | 60 min per day, reset at 06:00 local time |
 
-Short visits carry over. Facebook `/messages` routes and `messenger.com` are exempt. Custom sites can count interaction, advancing video, or focused tab time, with session limits, daily limits, or both. The optional **Ask purpose when opening** prompt discards your choice immediately.
+Short visits carry over. Facebook `/messages` routes and `messenger.com` are exempt. Custom sites can count interaction, advancing video, or focused tab time, with session limits, daily limits, or both. The optional **Ask purpose when opening** prompt lets you pick a preset reason or type your own; typed text is discarded immediately, and only anonymous category counts are stored locally (with a **Clear** button under **Options**).
 
 Drag pinned tabs or press `Alt+Left`/`Alt+Right` to reorder. **Unpin** hides a site tab without deleting its limit; use the **All sites** menu to restore or remove a limit. TimeFence warns before blocking and uses an in-page dialog so open documents and drafts stay intact (sites can still expire drafts independently).
 
@@ -37,7 +37,7 @@ Drag pinned tabs or press `Alt+Left`/`Alt+Right` to reorder. **Unpin** hides a s
 - Requests host permission only on a user gesture when you enable or add a site.
 - Stores settings, counters, and cooldown timestamps locally via `chrome.storage.local` (trusted contexts only).
 - Keeps selected tab IDs in session storage (`chrome.storage.session`).
-- Never stores page titles, URL paths, typed input, or prompt choices.
+- Never stores page titles, URL paths, or typed input (purpose prompt stores anonymous category counts only and can be cleared anytime).
 - Makes no outbound network requests and uses no analytics or cloud sync.
 
 ## Verify and package
