@@ -1,0 +1,47 @@
+# TimeFence
+
+> Local-only Manifest V3 Chrome and Edge extension that enforces per-site time limits with zero accounts, zero backend, and zero telemetry.
+
+## Quick Setup & Verify
+
+```sh
+npm ci
+npm run check          # TypeScript build -> dist/ + deterministic unit tests (17 tests)
+npx playwright install chromium
+npm run test:browser   # Unpacked MV3 browser tests (Chromium; add BROWSER_CHANNELS=chromium,msedge on macOS)
+(cd dist && zip -r ../timefence.zip .)
+```
+
+- Runtime requires Node 22+ to build; output is static MV3 assets in `dist/` (no bundler, no runtime deps).
+- Load unpacked in `chrome://extensions` or `edge://extensions` -> enable Developer mode -> Load unpacked -> select `dist/`.
+- CI workflow: `.github/workflows/ci.yml` (rejects tracked `AGENTS.md`, `plans/`, `.local/`, `*.zip`, `*.pem`).
+
+## Architecture & Invariants
+
+- **Single state writer**: `src/worker.ts` owns all mutations to `chrome.storage.local` (`key: "timefence"`, `accessLevel: "TRUSTED_CONTEXTS"`) and `chrome.storage.session` (`key: "timefenceTabs"`). All messages are serialized through `enqueue()`.
+- **Content script isolation**: `src/content.ts` is injected via `chrome.scripting.executeScript` as a classic script (`files: ['content.js']`). Keep it a standalone IIFE with **no ES module `import` statements**.
+- **Closed Shadow DOM modals**: In-page purpose prompt and cooldown overlay use `attachShadow({ mode: 'closed' })`. Automated tests inspect them via CDP `DOM.getDocument({ depth: -1, pierce: true })`.
+- **Host permission matching**: `public/manifest.json` declares `optional_host_permissions: ["http://*/*", "https://*/*"]`. `origins(host)` in `src/sites.ts` must return explicit schemes (`["http://*.<host>/*", "https://*.<host>/*"]`) — never `*://*.<host>/*` (Chromium throws `Only permissions specified in the manifest may be requested.`).
+- **Popup focus preservation**: `src/popup.ts` connects a `timefence-popup` port only from the real toolbar popup view (`chrome.extension.getViews({ type: 'popup' })`) so macOS popup blur does not freeze active counting.
+- **Privacy invariants**: Never store page titles, URL paths, or typed input. Custom text entered in the purpose prompt is discarded immediately; only numeric bucket counts (`notifications`, `ai_news`, `posting`, `work`, `quick_check`, `custom`, `skip`) are stored locally.
+- **Time accounting**: `src/engine.ts` uses injected clocks, skips gaps > `2500 ms` (never backfills sleep/suspension), resets daily budgets on local calendar boundaries (DST-safe), and never clears an active cooldown on daily reset.
+- **Exemptions**: `messenger.com` (and subdomains) is rejected by `hostname()`; Facebook `/messages` routes are exempted transiently via `isExemptUrl()` / `exempt` flag without persisting paths.
+
+## Source Map
+
+- `src/engine.ts`: pure interval accounting, `dayStart`, `reconcile`, `blockUntil`, `remaining`.
+- `src/sites.ts`: domain normalization, `origins()`, `siteFor()`, `settingsPatch()`, `intentBuckets`, `intentLabels`.
+- `src/badge.ts`: 4-char toolbar badge formatter (`formatBadge`) and semantic state colors (`badgeFor`).
+- `src/tab-scope.ts`: session-scoped selected-tab registry (`TabScope`).
+- `src/worker.ts`: service worker queue, permission/content-script syncing, badge updates, popup/page message routing.
+- `src/content.ts`: standalone foreground observer (interaction + advancing visible `<video>`), 30s warning toast, purpose prompt, and draft-preserving block overlay.
+- `src/popup.ts` & `src/popup-client.ts`: macOS-native 344 px popup UI, auto-select current tab's site, collapsible `Limit`/`Options` grouped card, 500 ms polling.
+- `public/`: `manifest.json`, `popup.html`, `popup.css`, and local hourglass PNG icons (`16–128 px`).
+- `tests/`: `activity.test.mjs`, `engine.test.mjs`, `browser/popup.test.mjs`.
+
+## Common Customization Tasks
+
+- **Add/edit default preset sites**: update initial array in `src/worker.ts` (`['facebook.com', 'youtube.com']`), defaults in `newSite()` (`src/sites.ts`), display labels in `labelFor()` (`src/popup.ts`), and icon mark CSS in `public/popup.css`.
+- **Change purpose prompt categories**: keep `intentBuckets` / `intentLabels` (`src/sites.ts`) in sync with `PRESETS` (`src/content.ts`).
+- **Adjust badge formatting or colors**: edit `formatBadge()` / `badgeFor()` / `COLORS` in `src/badge.ts` and update assertions in `tests/engine.test.mjs`.
+- **Modify popup design tokens**: edit `:root` and `@media (prefers-color-scheme: dark)` CSS variables at the top of `public/popup.css` (mirrored in `DIALOG_CSS` in `src/content.ts`).
