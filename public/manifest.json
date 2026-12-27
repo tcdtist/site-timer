@@ -3,7 +3,14 @@
   "name": "TimeFence",
   "version": "0.1.0",
   "action": {
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/timefence-16.png",
+      "19": "icons/timefence-19.png",
+      "24": "icons/timefence-24.png",
+      "32": "icons/timefence-32.png",
+      "38": "icons/timefence-38.png"
+    }
   },
   "description": "Local website time limits for Chrome and Edge.",
   "minimum_chrome_version": "120",
@@ -20,5 +27,11 @@
   "optional_host_permissions": [
     "http://*/*",
     "https://*/*"
-  ]
+  ],
+  "icons": {
+    "16": "icons/timefence-16.png",
+    "32": "icons/timefence-32.png",
+    "48": "icons/timefence-48.png",
+    "128": "icons/timefence-128.png"
+  }
 }
