@@ -202,7 +202,8 @@ async function popup(msg: PopupMessage) {
       const until = state.usage[host]?.cooldownUntil ?? 0;
       delete state.usage[host];
       if (until > now) state.usage[host] = { day: 0, daily: 0, session: 0, cooldownUntil: until };
-      await chrome.permissions.remove({ origins: origins(host) });
+      // Required or policy-locked permissions cannot be revoked, but removing the limit must still persist.
+      await chrome.permissions.remove({ origins: origins(host) }).catch(() => false);
     }
     await persist();
     if (msg.type === 'add' || msg.type === 'remove') await syncScripts(true);

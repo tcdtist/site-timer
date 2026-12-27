@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Engine, blockUntil, dayStart, reconcile, remaining } from '../dist/engine.js';
-import { newSite, hostname, siteFor } from '../dist/sites.js';
+import { readFileSync } from 'node:fs';
+import { newSite, hostname, origins, siteFor } from '../dist/sites.js';
 
 const base = new Date(2026, 5, 1, 12).getTime();
 function fixture(host = 'facebook.com', patch = {}) {
@@ -111,4 +112,17 @@ test('a daily budget blocks focus and remains blocked after scope restart until 
   assert.equal(f.usage.daily, 300_000);
   const restored = reconcile(f.site, structuredClone(f.usage), next);
   assert.equal(blockUntil(f.site, restored, next), 0);
+});
+
+test('origins match explicit manifest optional_host_permissions schemes', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../public/manifest.json', import.meta.url), 'utf8'));
+  const declaredSchemes = new Set(manifest.optional_host_permissions.map(pattern => pattern.split('://')[0]));
+  assert.deepEqual([...declaredSchemes].sort(), ['http', 'https']);
+  for (const host of ['facebook.com', 'youtube.com', 'news.example.com']) {
+    const patterns = origins(host);
+    assert.deepEqual(patterns, [`http://*.${host}/*`, `https://*.${host}/*`]);
+    for (const pattern of patterns) {
+      assert.ok(declaredSchemes.has(pattern.split('://')[0]), `undeclared scheme in ${pattern}`);
+    }
+  }
 });

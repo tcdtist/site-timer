@@ -37,7 +37,7 @@ export function hostname(text: string): string | undefined {
 }
 
 export function origins(host: string) {
-  return [`*://*.${host}/*`];
+  return [`http://*.${host}/*`, `https://*.${host}/*`];
 }
 
 export function siteFor<T extends { host: string }>(sites: T[], host: string): T | undefined {

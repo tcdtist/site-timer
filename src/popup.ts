@@ -187,7 +187,8 @@ async function enableAndAdd(host: string) {
     if (!await grant(host)) { showError('Permission was denied. You can try again.'); return; }
   } catch (error) {
     console.warn('Site access request failed', error);
-    showError('Could not request permission. Reopen the popup and try again.');
+    const detail = error instanceof Error && error.message ? ` ${error.message}` : ' Reopen the popup and try again.';
+    showError(`Could not request permission.${detail}`);
     return;
   } finally {
     writing = false;
