@@ -10,8 +10,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm install --ignore-scripts
-      - run: npm run check
+          cache: npm
       - name: Reject private files
         run: |
-          if git ls-files | grep -Ei '(^|/)(agents\.md$|plans/|\.local/)'; then exit 1; fi
+          if git ls-files | grep -Ei '(^|/)(agents\.md$|plans/|\.local/)|\.(zip|pem)$'; then exit 1; fi
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:browser
