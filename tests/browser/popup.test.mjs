@@ -11,6 +11,7 @@ const manifest = JSON.parse(await readFile(join(dist, 'manifest.json'), 'utf8'))
 const channels = (process.env.BROWSER_CHANNELS || 'chromium').split(',');
 const host = 'facebook.com';
 const fixtures = Array.from({ length: 13 }, (_, i) => `long-site-name-${i}.example.test`);
+const fixtureOrigins = names => names.flatMap(name => [`http://*.${name}/*`, `https://*.${name}/*`]);
 await mkdir(screenshots, { recursive: true });
 
 async function open(profile, path, channel) {
@@ -62,16 +63,38 @@ for (const channel of channels) {
       await popup.getByRole('button', { name: 'Both' }).press('Enter');
       await popup.getByRole('button', { name: 'Both', pressed: true }).waitFor();
       assert.equal(await popup.locator('#limit-rows .setting-row').count(), 4);
-      await popup.locator('#advanced summary').press('Enter');
+      await popup.locator('#advanced > summary').press('Enter');
       assert.equal(await popup.locator('#intent').evaluate(el => el.getBoundingClientRect().width), 15);
       await popup.locator('#intent').press('Space');
       await popup.waitForFunction(() => document.querySelector('#intent').checked);
 
       assert.equal(await worker.evaluate(async () => (await chrome.scripting.getRegisteredContentScripts()).length), 0);
+      const warnings = [];
+      popup.on('console', msg => { if (msg.type() === 'warning' || msg.type() === 'error') warnings.push(msg.text()); });
+
       await popup.getByRole('button', { name: 'Add site' }).click();
-      await popup.getByLabel('Domain', { exact: true }).fill('not-a-domain');
+      for (const bad of ['not-a-domain', 'messenger.com', 'https://user:pass@example.com']) {
+        await popup.getByLabel('Domain', { exact: true }).fill(bad);
+        await popup.getByRole('button', { name: 'Add', exact: true }).click();
+        assert.match(await popup.locator('#dialog-error').textContent(), /valid/i);
+      }
+
+      // Clicking Grant access on the unmodified manifest must not reject with a manifest pattern mismatch.
+      await popup.getByRole('button', { name: 'Close' }).click();
+      await popup.getByRole('button', { name: 'Grant access' }).click();
+      await popup.waitForTimeout(800);
+      assert.equal(await popup.locator('#popup-error').textContent(), '');
+      assert.deepEqual(warnings, []);
+
+      // Reload popup to clear the pending native prompt, then verify valid Add site submits cleanly too.
+      await popup.reload();
+      await popup.getByRole('tab', { name: 'Facebook' }).waitFor();
+      await popup.getByRole('button', { name: 'Add site' }).click();
+      await popup.getByLabel('Domain', { exact: true }).fill('example.com');
       await popup.getByRole('button', { name: 'Add', exact: true }).click();
-      assert.match(await popup.locator('#dialog-error').textContent(), /valid/i);
+      await popup.waitForTimeout(800);
+      assert.equal(await popup.locator('#dialog-error').textContent(), '');
+      assert.deepEqual(warnings, []);
     } finally {
       await context?.close();
       await rm(root, { recursive: true, force: true });
@@ -86,7 +109,7 @@ for (const channel of channels) {
     try {
       await cp(dist, path, { recursive: true });
       await writeFile(join(path, 'manifest.json'), JSON.stringify({
-        ...manifest, host_permissions: ['*://*.facebook.com/*', '*://*.youtube.com/*'],
+        ...manifest, host_permissions: fixtureOrigins([host, 'youtube.com']),
       }));
       let run = await open(profile, path, channel);
       ({ context } = run);
@@ -96,6 +119,7 @@ for (const channel of channels) {
         if (result.error) throw Error(result.error);
         return result.value;
       }, { type, params });
+      await popup.locator('#advanced > summary').click();
       await popup.locator('#tracking-mode').selectOption('tabs');
       await popup.locator('#picked-summary').waitFor();
       assert.deepEqual(await worker.evaluate(() => chrome.scripting.getRegisteredContentScripts()), []);
@@ -186,7 +210,7 @@ for (const channel of channels) {
       await cp(dist, path, { recursive: true });
       const hosts = [host, 'youtube.com', ...fixtures];
       await writeFile(join(path, 'manifest.json'), JSON.stringify({
-        ...manifest, host_permissions: hosts.map(name => `*://*.${name}/*`),
+        ...manifest, host_permissions: fixtureOrigins(hosts),
       }));
       let run = await open(profile, path, channel);
       ({ context } = run);
@@ -204,7 +228,7 @@ for (const channel of channels) {
       await fb.click();
       await popup.getByRole('button', { name: 'Decrease Session limit' }).click();
       await popup.waitForFunction(() => document.querySelector('#timer')?.textContent === '05:00');
-      await popup.locator('#advanced summary').click();
+      await popup.locator('#advanced > summary').click();
       await popup.locator('#method-select').selectOption('focus');
       await popup.waitForFunction(() => document.querySelector('#idle-row').hidden);
       for (const name of fixtures) {
@@ -312,6 +336,113 @@ for (const channel of channels) {
       await page.goto('https://www.facebook.com/messages/t/example');
       await page.getByRole('textbox', { name: 'Draft' }).fill('Messages still available');
       assert.ok((await usage()).usage['facebook.com'].cooldownUntil > Date.now());
+    } finally {
+      await context?.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test(`Apex matching, All sites lifecycle, and current-tab helper in ${channel}`, { timeout: 60_000 }, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'timefence-lifecycle-'));
+    const path = join(root, 'fixture-extension');
+    const profile = join(root, 'profile');
+    let context;
+    try {
+      await cp(dist, path, { recursive: true });
+      const patterns = fixtureOrigins([host, 'youtube.com']);
+      await writeFile(join(path, 'manifest.json'), JSON.stringify({
+        ...manifest, host_permissions: patterns,
+      }));
+      const run = await open(profile, path, channel);
+      ({ context } = run);
+      const { popup, worker } = run;
+
+      // Explicit http/https wildcard patterns must match apex and subdomains.
+      await context.route(/^https?:\/\/([a-z0-9-]+\.)?facebook\.com\//, route =>
+        route.fulfill({ contentType: 'text/html', body: '<main>Apex fixture</main>' }));
+      const urls = ['https://facebook.com/', 'https://www.facebook.com/', 'https://m.facebook.com/'];
+      for (const url of urls) {
+        const t = await context.newPage();
+        await t.goto(url);
+      }
+      const matched = await worker.evaluate(async p => (await chrome.tabs.query({ url: p })).map(t => t.url).sort(), patterns);
+      assert.deepEqual(matched, urls.sort());
+
+      // Keyboard Home/End and Pause-after visibility across counting methods.
+      const fb = popup.getByRole('tab', { name: 'Facebook' });
+      const yt = popup.getByRole('tab', { name: 'YouTube' });
+      await fb.focus();
+      await popup.keyboard.press('End');
+      assert.equal(await yt.getAttribute('aria-selected'), 'true');
+      await popup.keyboard.press('Home');
+      assert.equal(await fb.getAttribute('aria-selected'), 'true');
+      await popup.locator('#advanced > summary').click();
+      assert.equal(await popup.locator('#idle-row').isHidden(), false);
+      await popup.locator('#method-select').selectOption('media');
+      await popup.waitForFunction(() => document.querySelector('#idle-row').hidden);
+      await popup.locator('#method-select').selectOption('focus');
+      await popup.waitForFunction(() => document.querySelector('#idle-row').hidden);
+      await popup.locator('#method-select').selectOption('interaction');
+      await popup.waitForFunction(() => !document.querySelector('#idle-row').hidden);
+
+      // Unpin hides tab without removing limit; All sites can restore and remove.
+      await yt.click();
+      await popup.getByRole('button', { name: 'Unpin' }).click();
+      await popup.waitForFunction(() => document.querySelectorAll('.site-tab').length === 1);
+      await popup.getByRole('button', { name: 'All sites' }).click();
+      await popup.getByRole('button', { name: 'Pin youtube.com' }).click();
+      await popup.waitForFunction(() => document.querySelectorAll('.site-tab').length === 2);
+
+      // Remove YouTube via confirmation dialog.
+      popup.once('dialog', d => d.accept());
+      await popup.getByRole('button', { name: 'All sites' }).click();
+      await popup.getByRole('button', { name: 'Remove youtube.com' }).click();
+      await popup.waitForFunction(() => !document.querySelector('#all-sites')?.textContent?.includes('youtube.com'));
+      await popup.getByRole('button', { name: 'Close' }).click();
+      assert.equal(await popup.getByRole('tab').count(), 1);
+      const saved = await worker.evaluate(async () => (await chrome.storage.local.get('timefence')).timefence);
+      assert.deepEqual(saved.sites.map(site => site.host), [host]);
+      const scripts = await worker.evaluate(() => chrome.scripting.getRegisteredContentScripts({ ids: ['timefence-sites'] }));
+      assert.deepEqual([...(scripts[0]?.matches ?? [])].sort(), fixtureOrigins([host]).sort());
+
+      // Use current tab's domain button fills the input when an http/https tab is active.
+      const siteTab = await context.newPage();
+      await siteTab.goto('https://www.facebook.com/');
+      await siteTab.bringToFront();
+      await popup.getByRole('button', { name: 'Add site' }).click();
+      const useCurrent = popup.locator('#use-current');
+      await useCurrent.waitFor({ state: 'visible' });
+      await useCurrent.click();
+      assert.equal(await popup.getByLabel('Domain', { exact: true }).inputValue(), 'facebook.com');
+
+      // Toolbar badge tracks the active tab and clears on non-tracked sites.
+      const activeBadge = () => worker.evaluate(async () => {
+        const [t] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+        return t?.id ? await chrome.action.getBadgeText({ tabId: t.id }) : null;
+      });
+      const fbTab = await context.newPage();
+      await fbTab.route('https://www.facebook.com/**', route =>
+        route.fulfill({ contentType: 'text/html', body: '<button>Tap</button>' }));
+      await fbTab.goto('https://www.facebook.com/live-badge');
+      await fbTab.bringToFront();
+      await fbTab.getByRole('button', { name: 'Tap' }).click();
+      await worker.evaluate(() => new Promise(r => setTimeout(r, 2500)));
+      const fbBadge = await activeBadge();
+      assert.match(fbBadge ?? '', /^(10m|9:\d{2})$/, `unexpected FB badge: ${fbBadge}`);
+      const otherTab = await context.newPage();
+      await otherTab.route('https://example.com/**', route =>
+        route.fulfill({ contentType: 'text/html', body: '<p>other</p>' }));
+      await otherTab.goto('https://example.com/');
+      await otherTab.bringToFront();
+      await worker.evaluate(() => new Promise(r => setTimeout(r, 400)));
+      assert.equal(await activeBadge(), '');
+
+      // Opening the popup while a tracked site is active auto-selects that site.
+      await fbTab.bringToFront();
+      const autoPopup = await context.newPage();
+      await autoPopup.goto(new URL('popup.html', worker.url()).href);
+      await autoPopup.getByRole('tab', { name: 'Facebook', selected: true }).waitFor();
+      await autoPopup.close();
     } finally {
       await context?.close();
       await rm(root, { recursive: true, force: true });

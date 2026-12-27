@@ -1,44 +1,82 @@
 import { hostname, type Limit, type Method, type Site } from './sites.js';
 import { currentHost, grant, request, type SiteView } from './popup-client.js';
 
-// Use the preferred width only for the browser-owned action popup.
-if (chrome.extension.getViews({ type: 'popup' }).includes(window)) {
+// Keep the toolbar popup sized to 344 px and notify the worker so OS focus shifting
+// to the popup bubble does not freeze the active tab's timer while the user checks it.
+const isToolbarPopup = chrome.extension.getViews({ type: 'popup' }).includes(window);
+if (isToolbarPopup) {
   document.documentElement.classList.add('toolbar-popup');
+  try {
+    const port = chrome.runtime.connect({ name: 'timefence-popup' });
+    void chrome.windows.getCurrent().then(win => {
+      if (win.id !== undefined) port.postMessage({ windowId: win.id });
+    }).catch(() => undefined);
+  } catch { /* Ignore disconnect during teardown. */ }
 }
 
 type NumericKey = 'session' | 'cooldown' | 'daily' | 'reset';
+type ScopeView = {
+  mode: 'sites' | 'tabs';
+  picks: Array<{ id: number; host: string }>;
+  current?: { id: number; host: string };
+};
+
 let sites: SiteView[] = [];
 let selected = '';
 let writing = false;
 let revision = 0;
 let dragged = '';
+let scopePending = 0;
+let scopeWriting = false;
+let scope: ScopeView | undefined;
+
 const labelFor = (host: string) => host === 'facebook.com' ? 'Facebook' : host === 'youtube.com' ? 'YouTube' : host;
-const byId=<T extends HTMLElement>(id:string)=>document.getElementById(id) as T;
-const tabs=byId<HTMLDivElement>('site-tabs');
-const dialog=byId<HTMLDialogElement>('site-dialog');
-const form=byId<HTMLFormElement>('site-form');
-const allSites=byId<HTMLDivElement>('all-sites');
-const input=byId<HTMLInputElement>('domain-input');
-const method=byId<HTMLSelectElement>('method-select');
-const idle=byId<HTMLSelectElement>('idle-select');
-const current=()=>sites.find(site=>site.host===selected);
-const btn=(label:string, text:string, click:()=>void)=>{
-  const b=document.createElement('button'); b.type='button'; b.textContent=text;
-  b.setAttribute('aria-label',label);b.addEventListener('click',click);return b;
+const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const tabs = byId<HTMLDivElement>('site-tabs');
+const dialog = byId<HTMLDialogElement>('site-dialog');
+const form = byId<HTMLFormElement>('site-form');
+const allSites = byId<HTMLDivElement>('all-sites');
+const input = byId<HTMLInputElement>('domain-input');
+const method = byId<HTMLSelectElement>('method-select');
+const idle = byId<HTMLSelectElement>('idle-select');
+const trackingMode = byId<HTMLSelectElement>('tracking-mode');
+const pickTab = byId<HTMLButtonElement>('pick-tab');
+const current = () => sites.find(site => site.host === selected);
+
+const btn = (label: string, text: string, click: () => void) => {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = text;
+  b.setAttribute('aria-label', label);
+  b.addEventListener('click', click);
+  return b;
 };
+
 function ensureSelectedVisible() {
-  const active=tabs.querySelector<HTMLElement>('[aria-selected="true"]');if(!active)return;
-  const item=active.getBoundingClientRect(), strip=tabs.getBoundingClientRect();
-  if(item.right>strip.right-2)tabs.scrollLeft+=item.right-strip.right+2;
-  else if(item.left<strip.left+2)tabs.scrollLeft-=strip.left+2-item.left;
+  const active = tabs.querySelector<HTMLElement>('[aria-selected="true"]');
+  if (!active) return;
+  const item = active.getBoundingClientRect();
+  const strip = tabs.getBoundingClientRect();
+  if (item.right > strip.right - 2) tabs.scrollLeft += item.right - strip.right + 2;
+  else if (item.left < strip.left + 2) tabs.scrollLeft -= strip.left + 2 - item.left;
 }
-function choose(host:string,focus=false) {
-  selected=host;render();
-  if(focus) tabs.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
+
+function choose(host: string, focus = false) {
+  selected = host;
+  render();
+  if (focus) tabs.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
   ensureSelectedVisible();
 }
+
 function showError(message: string) {
   byId(dialog.open ? 'dialog-error' : 'popup-error').textContent = message;
+}
+
+function pickInitialHost(next: SiteView[]) {
+  return next.find(site => site.onCurrentTab)?.host
+    ?? next.find(site => site.pinned)?.host
+    ?? next[0]?.host
+    ?? '';
 }
 
 async function write(message: object, nextHost = selected, after?: () => void) {
@@ -48,8 +86,7 @@ async function write(message: object, nextHost = selected, after?: () => void) {
   showError('');
   try {
     sites = await request(message);
-    selected = sites.some(site => site.host === nextHost)
-      ? nextHost : sites.find(site => site.pinned)?.host ?? sites[0]?.host ?? '';
+    selected = sites.some(site => site.host === nextHost) ? nextHost : pickInitialHost(sites);
     render();
     void refreshScope();
     after?.();
@@ -68,12 +105,16 @@ const move = (host: string, target: string) =>
 
 function renderTabs() {
   tabs.replaceChildren();
-  for(const site of sites.filter(s=>s.pinned)) {
+  for (const site of sites.filter(s => s.pinned)) {
     const nameText = labelFor(site.host);
-    const b=btn(nameText,'',()=>choose(site.host,true)); b.className='site-tab';
-    b.id='tab-'+site.host; b.setAttribute('role','tab'); b.setAttribute('aria-controls','panel');
-    b.setAttribute('aria-selected',String(site.host===selected));b.tabIndex=site.host===selected?0:-1;
-    b.title=site.host;
+    const b = btn(nameText, '', () => choose(site.host, true));
+    b.className = 'site-tab';
+    b.id = 'tab-' + site.host;
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-controls', 'panel');
+    b.setAttribute('aria-selected', String(site.host === selected));
+    b.tabIndex = site.host === selected ? 0 : -1;
+    b.title = site.host;
     b.draggable = true;
     b.addEventListener('dragstart', event => {
       dragged = site.host;
@@ -86,54 +127,149 @@ function renderTabs() {
       if (dragged && dragged !== site.host) void move(dragged, site.host);
       dragged = '';
     });
-    const mark=document.createElement('span');mark.className='site-mark';mark.setAttribute('aria-hidden','true');
-    if(site.host==='facebook.com') {mark.classList.add('facebook');mark.textContent='f'}
-    else if(site.host==='youtube.com')mark.classList.add('youtube');
-    else mark.textContent=nameText[0].toUpperCase();
-    const name=document.createElement('span');name.className='site-name';name.textContent=nameText;
-    b.append(mark,name);tabs.append(b);
+    const mark = document.createElement('span');
+    mark.className = 'site-mark';
+    mark.setAttribute('aria-hidden', 'true');
+    if (site.host === 'facebook.com') { mark.classList.add('facebook'); mark.textContent = 'f'; }
+    else if (site.host === 'youtube.com') mark.classList.add('youtube');
+    else mark.textContent = nameText[0].toUpperCase();
+    const name = document.createElement('span');
+    name.className = 'site-name';
+    name.textContent = nameText;
+    b.append(mark, name);
+    if (site.status === 'counting') {
+      const pip = document.createElement('span');
+      pip.className = 'live-pip';
+      pip.setAttribute('aria-hidden', 'true');
+      b.append(pip);
+    }
+    tabs.append(b);
   }
 }
-function row(site:Site,label:string,key:NumericKey,min:number,max:number,step=5) {
-  const el=document.createElement('div');el.className='setting-row';
-  const text=document.createElement('span');text.className='setting-label';text.textContent=label;
-  const stepper=document.createElement('div');stepper.className='stepper';
-  const value=document.createElement('output');value.setAttribute('aria-label',label);
-  value.textContent=key==='reset'?String(site[key]).padStart(2,'0')+':00':site[key]+' min';
+
+function row(site: Site, label: string, key: NumericKey, min: number, max: number, step = 5) {
+  const el = document.createElement('div');
+  el.className = 'setting-row';
+  const text = document.createElement('span');
+  text.className = 'setting-label';
+  text.textContent = label;
+  const stepper = document.createElement('div');
+  stepper.className = 'stepper';
+  const value = document.createElement('output');
+  value.setAttribute('aria-label', label);
+  value.textContent = key === 'reset' ? String(site[key]).padStart(2, '0') + ':00' : site[key] + ' min';
   const change = (delta: number) => void update(site, {
     [key]: Math.min(max, Math.max(min, site[key] + delta)),
   }, () => document.getElementById('step-' + key + '-' + (delta > 0 ? 'up' : 'down'))?.focus());
-  const down=btn('Decrease '+label,'−',()=>change(-step));down.id='step-'+key+'-down';down.disabled=site[key]<=min;
-  const up=btn('Increase '+label,'+',()=>change(step));up.id='step-'+key+'-up';up.disabled=site[key]>=max;
-  stepper.append(down,value,up);el.append(text,stepper);return el;
+  const down = btn('Decrease ' + label, '−', () => change(-step));
+  down.id = 'step-' + key + '-down';
+  down.disabled = site[key] <= min;
+  const up = btn('Increase ' + label, '+', () => change(step));
+  up.id = 'step-' + key + '-up';
+  up.disabled = site[key] >= max;
+  stepper.append(down, value, up);
+  el.append(text, stepper);
+  return el;
 }
-function renderPanel() {
-  const site=current();const panel=byId('panel');panel.hidden=!site;byId('empty').hidden=!!site;
-  byId<HTMLButtonElement>('unpin').disabled=!site||!site.pinned;
-  if(!site)return;
-  panel.setAttribute('aria-labelledby','tab-'+site.host);
-  byId('hostname').textContent=site.host;
-  renderTimer(site);
-  byId('enable').hidden = site.granted;
-  byId<HTMLInputElement>('intent').checked = site.intent;
-  document.querySelectorAll<HTMLButtonElement>('[data-limit]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.limit===site.limit)));
-  const rows=byId('limit-rows');rows.replaceChildren();
-  if(site.limit!=='daily')rows.append(row(site,'Session limit','session',5,240),row(site,'Cooldown','cooldown',5,240));
-  if(site.limit!=='session')rows.append(row(site,'Daily limit','daily',5,480),row(site,'Reset time','reset',0,23,1));
-  method.value=site.method;idle.value=String(site.idle);byId('idle-row').hidden=site.method!=='interaction';
+
+function statusCopy(site: SiteView, blockedMs: number): { state: string; text: string } {
+  if (!site.granted || site.status === 'no_access') {
+    return { state: 'no_access', text: 'Access not granted' };
+  }
+  if (site.status === 'exempt') {
+    return { state: 'paused', text: 'Exempt route (Messages)' };
+  }
+  if (blockedMs > 0 || site.status === 'cooldown' || site.status === 'daily_limit') {
+    const isCooldown = site.status === 'cooldown';
+    return {
+      state: isCooldown ? 'cooldown' : 'daily_limit',
+      text: isCooldown ? 'On cooldown until unlocked' : `Daily limit · resets ${String(site.reset).padStart(2, '0')}:00`,
+    };
+  }
+  if (site.status === 'unselected_tab') {
+    return { state: 'unselected_tab', text: 'This tab is not tracked' };
+  }
+  if (site.status === 'counting') {
+    return { state: site.remaining <= 30_000 ? 'warning' : 'counting', text: 'Counting live' };
+  }
+  if (site.status === 'locked') {
+    return { state: 'paused', text: 'Paused · screen locked' };
+  }
+  if (site.status === 'waiting_interaction') {
+    return { state: 'paused', text: 'Paused · interact with page to count' };
+  }
+  if (site.status === 'waiting_media') {
+    return { state: 'paused', text: 'Paused · play a visible video' };
+  }
+  return { state: 'paused', text: `Paused · open ${site.host} to count` };
 }
+
+function renderPickAction(site: SiteView) {
+  const showPick = site.granted && site.onCurrentTab && scope?.mode === 'tabs' && !!scope.current;
+  pickTab.hidden = !showPick;
+  if (!showPick || !scope?.current) return;
+  const picked = scope.picks.some(tab => tab.id === scope?.current?.id);
+  pickTab.textContent = picked ? 'Untrack tab' : 'Track this tab';
+}
+
 function renderTimer(site: SiteView) {
   const blocked = Math.max(0, site.blockUntil - Date.now());
-  const seconds = Math.ceil((blocked || site.remaining) / 1000);
+  const displayMs = blocked || site.remaining;
+  const seconds = Math.ceil(displayMs / 1000);
   const duration = String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
+  const info = statusCopy(site, blocked);
+
   byId('timer').textContent = site.granted ? duration : '—';
-  byId('timer-caption').textContent = !site.granted ? 'Access not granted'
-    : blocked ? 'Time until unlocked'
-    : site.active ? 'Counting now' : 'Paused';
+  byId('timer-caption').textContent = info.text;
+  byId('summary-card').dataset.state = info.state;
+  byId('this-tab-chip').hidden = !site.onCurrentTab;
+  byId('enable').hidden = site.granted;
+  renderPickAction(site);
+
+  const ratio = !site.granted || !site.totalMs ? 0 : Math.max(0, Math.min(1, displayMs / site.totalMs));
+  byId('progress-fill').style.width = `${(ratio * 100).toFixed(1)}%`;
+
+  // Sync live green pip on pinned tabs without rebuilding the tab strip.
+  for (const item of sites) {
+    const tabEl = document.getElementById('tab-' + item.host);
+    if (!tabEl) continue;
+    const pip = tabEl.querySelector('.live-pip');
+    if (item.status === 'counting' && !pip) {
+      const nextPip = document.createElement('span');
+      nextPip.className = 'live-pip';
+      nextPip.setAttribute('aria-hidden', 'true');
+      tabEl.append(nextPip);
+    } else if (item.status !== 'counting' && pip) {
+      pip.remove();
+    }
+  }
+}
+
+function renderPanel() {
+  const site = current();
+  const panel = byId('panel');
+  panel.hidden = !site;
+  byId('empty').hidden = !!site;
+  byId<HTMLButtonElement>('unpin').disabled = !site || !site.pinned;
+  if (!site) return;
+  panel.setAttribute('aria-labelledby', 'tab-' + site.host);
+  byId('hostname').textContent = site.host;
+  renderTimer(site);
+  byId<HTMLInputElement>('intent').checked = site.intent;
+  document.querySelectorAll<HTMLButtonElement>('[data-limit]').forEach(b =>
+    b.setAttribute('aria-pressed', String(b.dataset.limit === site.limit)));
+  const rows = byId('limit-rows');
+  rows.replaceChildren();
+  if (site.limit !== 'daily') rows.append(row(site, 'Session limit', 'session', 5, 240), row(site, 'Cooldown', 'cooldown', 5, 240));
+  if (site.limit !== 'session') rows.append(row(site, 'Daily limit', 'daily', 5, 480), row(site, 'Reset time', 'reset', 0, 23, 1));
+  method.value = site.method;
+  idle.value = String(site.idle);
+  byId('idle-row').hidden = site.method !== 'interaction';
 }
 
 function render() { renderTabs(); renderPanel(); ensureSelectedVisible(); }
-function openAdd(){
+
+function openAdd() {
   byId('dialog-error').textContent = '';
   byId('use-current').hidden = true;
   allSites.hidden = true;
@@ -141,7 +277,7 @@ function openAdd(){
   input.hidden = false;
   input.value = '';
   byId('dialog-title').textContent = 'Add site';
-  (form.querySelector('button[type=submit]') as HTMLElement).hidden=false;
+  (form.querySelector('button[type=submit]') as HTMLElement).hidden = false;
   if (!dialog.open) dialog.showModal();
   input.focus();
   void currentHost().then(host => {
@@ -151,18 +287,21 @@ function openAdd(){
     useCurrent.onclick = () => { input.value = host; input.focus(); };
   }).catch(() => undefined);
 }
-function openList(){
+
+function openList() {
   byId('dialog-error').textContent = '';
   byId('use-current').hidden = true;
   byId('dialog-title').textContent = 'All sites';
   allSites.hidden = false;
   form.querySelector('label')!.hidden = true;
   input.hidden = true;
-  // Keep the close button accessible; hide only form fields.
-  (form.querySelector('button[type=submit]') as HTMLElement).hidden=true;
+  (form.querySelector('button[type=submit]') as HTMLElement).hidden = true;
   allSites.replaceChildren();
-  for(const site of sites){
-    const r=document.createElement('div');r.className='site-list-row';const name=document.createElement('span');name.textContent=site.host;
+  for (const site of sites) {
+    const r = document.createElement('div');
+    r.className = 'site-list-row';
+    const name = document.createElement('span');
+    name.textContent = site.host;
     const b = btn(site.pinned ? 'Open ' + site.host : 'Pin ' + site.host, site.pinned ? 'Open' : 'Pin', () => {
       if (site.pinned) { dialog.close(); choose(site.host, true); }
       else void write({ type: 'update', host: site.host, patch: { pinned: true } }, site.host,
@@ -176,10 +315,11 @@ function openList(){
     r.append(name, b, remove);
     allSites.append(r);
   }
-  if(!sites.length)allSites.textContent='No sites yet.';
-  allSites.append(btn('Add site','+ Add site',openAdd));
-  if(!dialog.open)dialog.showModal();
+  if (!sites.length) allSites.textContent = 'No sites yet.';
+  allSites.append(btn('Add site', '+ Add site', openAdd));
+  if (!dialog.open) dialog.showModal();
 }
+
 async function enableAndAdd(host: string) {
   if (writing) return;
   writing = true;
@@ -187,7 +327,8 @@ async function enableAndAdd(host: string) {
     if (!await grant(host)) { showError('Permission was denied. You can try again.'); return; }
   } catch (error) {
     console.warn('Site access request failed', error);
-    showError('Could not request permission. Reopen the popup and try again.');
+    const detail = error instanceof Error && error.message ? ` ${error.message}` : ' Reopen the popup and try again.';
+    showError(`Could not request permission.${detail}`);
     return;
   } finally {
     writing = false;
@@ -217,18 +358,23 @@ document.querySelectorAll<HTMLButtonElement>('[data-limit]').forEach(b => b.addE
 }));
 method.addEventListener('change', () => { const site = current(); if (site) void update(site, { method: method.value as Method }); });
 idle.addEventListener('change', () => { const site = current(); if (site) void update(site, { idle: Number(idle.value) }); });
-const intent = byId<HTMLInputElement>('intent');
-intent.addEventListener('change', () => { const site = current(); if (site) void update(site, { intent: intent.checked }); });
-tabs.addEventListener('keydown',event=>{
-  if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
-  const pinned=sites.filter(s=>s.pinned);if(!pinned.length)return;
-  event.preventDefault();const index=pinned.findIndex(s=>s.host===selected);
-  const next=event.key==='Home'?0:event.key==='End'?pinned.length-1:(index+(event.key==='ArrowRight'?1:-1)+pinned.length)%pinned.length;
+byId<HTMLInputElement>('intent').addEventListener('change', event => {
+  const site = current();
+  if (site) void update(site, { intent: (event.target as HTMLInputElement).checked });
+});
+tabs.addEventListener('keydown', event => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  const pinned = sites.filter(s => s.pinned);
+  if (!pinned.length) return;
+  event.preventDefault();
+  const index = pinned.findIndex(s => s.host === selected);
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? pinned.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + pinned.length) % pinned.length;
   if (event.altKey && ['ArrowLeft', 'ArrowRight'].includes(event.key) && index >= 0) {
     const target = pinned[index + (event.key === 'ArrowRight' ? 1 : -1)];
     if (target) void move(selected, target.host);
   } else choose(pinned[next].host, true);
 });
+
 async function refresh() {
   if (writing) return;
   const snapshot = revision;
@@ -237,32 +383,14 @@ async function refresh() {
     if (writing || snapshot !== revision) return;
     const firstLoad = !sites.length;
     sites = next;
-    if (!current()) selected = sites.find(site => site.pinned)?.host ?? sites[0]?.host ?? '';
+    if (firstLoad || !current()) selected = pickInitialHost(next);
     const site = current();
     if (firstLoad || !site) render();
-    else {
-      renderTimer(site);
-      byId('enable').hidden = site.granted;
-    }
+    else renderTimer(site);
   } catch (error) {
     showError(error instanceof Error ? error.message : 'Could not load limits.');
   }
 }
-void refresh();
-setInterval(() => void refresh(), 1000);
-new ResizeObserver(ensureSelectedVisible).observe(tabs);
-
-type ScopeView = {
-  mode: 'sites' | 'tabs';
-  picks: Array<{ id: number; host: string }>;
-  current?: { id: number; host: string };
-};
-
-const trackingMode = byId<HTMLSelectElement>('tracking-mode');
-const pickTab = byId<HTMLButtonElement>('pick-tab');
-let scopePending = 0;
-let scopeWriting = false;
-let scope: ScopeView | undefined;
 
 function renderScope(view: ScopeView) {
   const focusedPick = document.activeElement?.getAttribute('data-pick-id');
@@ -270,10 +398,10 @@ function renderScope(view: ScopeView) {
   trackingMode.value = view.mode;
   trackingMode.disabled = false;
   byId('tab-scope').hidden = view.mode !== 'tabs';
+  const site = current();
+  if (site) renderPickAction(site);
   if (view.mode !== 'tabs') return;
   const picked = view.current && view.picks.some(tab => tab.id === view.current?.id);
-  pickTab.hidden = !view.current;
-  pickTab.textContent = picked ? 'Remove tab' : 'Select this tab';
   byId('tab-status').textContent = view.current
     ? view.current.host + (picked ? ' · Selected' : ' · Not selected')
     : 'Open a tab on an authorized site.';
@@ -298,14 +426,17 @@ function renderScope(view: ScopeView) {
 async function refreshScope(message: object = { type: 'scope' }) {
   if (scopeWriting) return;
   const mutating = 'type' in message && message.type !== 'scope';
-  const revision = ++scopePending;
+  const seq = ++scopePending;
   scopeWriting = mutating;
   if (mutating) showError('');
   try {
     const next = await request<ScopeView>(message);
-    if (scopePending === revision) renderScope(next);
+    if (scopePending === seq) {
+      renderScope(next);
+      if (mutating) void refresh();
+    }
   } catch (error) {
-    if (scopePending !== revision) return;
+    if (scopePending !== seq) return;
     if (scope) renderScope(scope);
     showError(error instanceof Error ? error.message : 'Could not update tracking scope.');
   } finally {
@@ -322,7 +453,10 @@ pickTab.addEventListener('click', () => {
     void refreshScope({ type, id });
   }
 });
-chrome.tabs.onActivated.addListener(() => void refreshScope());
+chrome.tabs.onActivated.addListener(() => {
+  void refreshScope();
+  void refresh();
+});
 chrome.tabs.onRemoved.addListener(id => {
   if (scope?.picks.some(tab => tab.id === id)) void refreshScope();
 });
@@ -330,8 +464,13 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
   if ((tab.active && change.status === 'complete') ||
       (change.url && scope?.picks.some(pick => pick.id === id))) {
     void refreshScope();
+    void refresh();
   }
 });
-chrome.permissions.onAdded.addListener(() => void refreshScope());
-chrome.permissions.onRemoved.addListener(() => void refreshScope());
+chrome.permissions.onAdded.addListener(() => { void refreshScope(); void refresh(); });
+chrome.permissions.onRemoved.addListener(() => { void refreshScope(); void refresh(); });
+
+void refresh();
 void refreshScope();
+setInterval(() => void refresh(), 500);
+new ResizeObserver(ensureSelectedVisible).observe(tabs);
