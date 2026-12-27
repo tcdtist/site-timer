@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { Engine, blockUntil, dayStart, reconcile, remaining } from '../dist/engine.js';
 import { newSite, hostname, siteFor } from '../dist/sites.js';
 import { formatBadge, badgeFor } from '../dist/badge.js';
+import { IntentSession } from '../dist/intent-session.js';
 
 const base = new Date(2026, 5, 1, 12).getTime();
 function fixture(host = 'facebook.com', patch = {}) {
@@ -125,4 +126,31 @@ test('badge formatting stays within 4 characters across countdown ranges', () =>
   assert.equal(badgeFor('counting', 20_000, 0, 30_000).color, '#b45309');
   assert.equal(badgeFor('cooldown', 0, 1_800_000, 30_000).color, '#dc2626');
   assert.equal(badgeFor('no_access', 600_000, 0, 30_000).text, 'OFF');
+});
+
+test('intent session persists only hostnames across worker reloads and clears cleanly', async () => {
+  const backing = {};
+  const store = {
+    async get(key) { return { [key]: backing[key] }; },
+    async set(items) { Object.assign(backing, items); },
+  };
+  const session = new IntentSession(() => store);
+  await session.load();
+  assert.equal(session.has('facebook.com'), false);
+  await session.add('facebook.com');
+  await session.add('facebook.com');
+  assert.deepEqual(backing.timefenceIntentReady, ['facebook.com']);
+
+  const reloaded = new IntentSession(() => store);
+  await reloaded.load();
+  assert.equal(reloaded.has('facebook.com'), true);
+  assert.equal(reloaded.has('youtube.com'), false);
+  await reloaded.remove('facebook.com');
+  assert.deepEqual(backing.timefenceIntentReady, []);
+
+  backing.timefenceIntentReady = ['facebook.com', 123, null];
+  await reloaded.load();
+  assert.deepEqual(reloaded.list(), ['facebook.com']);
+  await reloaded.clear();
+  assert.deepEqual(backing.timefenceIntentReady, []);
 });

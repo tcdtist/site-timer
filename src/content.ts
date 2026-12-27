@@ -12,6 +12,7 @@
   let seq = 0;
   let lastInput = 0;
   let intentReady = false;
+  let intentEpoch = 0;
   let busy = false;
   let pending = false;
   let misses = 0;
@@ -358,12 +359,13 @@
     mode = '';
   }
 
-  function completeIntent(bucket: string) {
+  async function completeIntent(bucket: string) {
     // Only send the anonymous category bucket; custom typed text is never transmitted or stored.
-    void chrome.runtime.sendMessage({ type: 'intent-log', bucket }).catch(() => undefined);
+    intentEpoch++;
     intentReady = true;
     lastInput = Date.now();
     closeDialog();
+    await chrome.runtime.sendMessage({ type: 'intent-log', bucket }).catch(() => undefined);
     void pulse();
   }
 
@@ -526,9 +528,9 @@
     const exempt = facebook && /^\/messages(?:\/|$)/i.test(location.pathname);
     if (exempt !== wasExempt) {
       lastInput = 0;
-      intentReady = false;
       wasExempt = exempt;
     }
+    const epoch = intentEpoch;
     try {
       const { value } = await chrome.runtime.sendMessage({
         type: 'pulse', seq: ++seq, at, visible, lastInput, exempt, intentReady,
@@ -542,6 +544,7 @@
       misses = 0;
       if (!value.enabled) { stop(); return; }
       media = value.media === true;
+      if (epoch === intentEpoch && typeof value.intentReady === 'boolean') intentReady = value.intentReady;
       if (!visible || exempt) { closeDialog(); setWarning(0); return; }
       const left = Math.ceil((value.blockUntil - Date.now()) / 1000);
       if (left > 0) {
@@ -592,6 +595,7 @@
     if (signal.aborted) return;
     if (!value) { stop(); return; }
     media = value.media === true;
+    intentReady = value.intentReady === true;
     for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
       window.addEventListener(event, input, { signal, capture: true, passive: true });
     }
