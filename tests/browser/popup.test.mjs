@@ -68,7 +68,7 @@ for (const channel of channels) {
       assert.equal(await popup.locator('#limit-rows .setting-row').count(), 4);
       assert.equal(await popup.locator('#limit-summary-value').textContent(), '10m · 60m/day');
       await popup.locator('#advanced > summary').press('Enter');
-      assert.equal(await popup.locator('#intent').evaluate(el => el.getBoundingClientRect().width), 15);
+      assert.equal(await popup.locator('#intent').evaluate(el => el.getBoundingClientRect().width), 14);
       await popup.locator('#intent').press('Space');
       await popup.waitForFunction(() => document.querySelector('#intent').checked);
 

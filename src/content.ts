@@ -36,45 +36,46 @@
     * { box-sizing: border-box; }
     dialog {
       --bg: #ffffff;
-      --surface: #f4f4f5;
-      --surface-hover: #e4e4e7;
-      --text: #111827;
-      --muted: #52525b;
-      --border: #e4e4e7;
-      --accent: #111827;
+      --surface: rgba(0, 0, 0, 0.05);
+      --surface-hover: rgba(0, 0, 0, 0.085);
+      --text: #1d1d1f;
+      --muted: #6e6e73;
+      --border: rgba(0, 0, 0, 0.09);
+      --accent: #1d1d1f;
       --accent-text: #ffffff;
-      --focus: #2563eb;
-      --danger: #dc2626;
-      --danger-soft: #dc262614;
-      --shadow: 0 24px 64px -16px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(0, 0, 0, 0.05);
+      --focus: #007aff;
+      --danger: #d70015;
+      --danger-soft: rgba(255, 59, 48, 0.10);
+      --shadow: 0 20px 54px -16px rgba(0, 0, 0, 0.24), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
       color-scheme: light dark;
-      width: min(392px, calc(100vw - 32px));
-      padding: 22px;
+      width: min(380px, calc(100vw - 32px));
+      padding: 20px;
       border: 1px solid var(--border);
-      border-radius: 16px;
+      border-radius: 14px;
       background: var(--bg);
       color: var(--text);
       box-shadow: var(--shadow);
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      font-size: 14px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+      font-size: 13px;
       line-height: 1.45;
       margin: auto;
-      animation: tf-in 160ms ease-out;
+      -webkit-font-smoothing: antialiased;
+      animation: tf-in 150ms ease-out;
     }
     @media (prefers-color-scheme: dark) {
       dialog {
-        --bg: #18181b;
-        --surface: #27272a;
-        --surface-hover: #323238;
-        --text: #f4f4f5;
-        --muted: #a1a1aa;
-        --border: #35353c;
-        --accent: #f4f4f5;
-        --accent-text: #18181b;
-        --focus: #60a5fa;
-        --danger: #f87171;
-        --danger-soft: #ef444424;
-        --shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.06);
+        --bg: #2a2a2d;
+        --surface: rgba(255, 255, 255, 0.075);
+        --surface-hover: rgba(255, 255, 255, 0.12);
+        --text: #f5f5f7;
+        --muted: #98989d;
+        --border: rgba(255, 255, 255, 0.10);
+        --accent: #f5f5f7;
+        --accent-text: #1d1d1f;
+        --focus: #0a84ff;
+        --danger: #ff453a;
+        --danger-soft: rgba(255, 69, 58, 0.16);
+        --shadow: 0 26px 64px -12px rgba(0, 0, 0, 0.62), inset 0 0.5px 0 rgba(255, 255, 255, 0.08);
       }
     }
     @keyframes tf-in {
