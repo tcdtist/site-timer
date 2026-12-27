@@ -1,7 +1,7 @@
 import { minute, type Site } from './sites.js';
 
 export const maxGap = 2_500;
-export type Usage = { day: number; daily: number; session: number; cooldownUntil: number };
+export type Usage = { day: number; daily: number; session: number; cooldownUntil: number; lastActiveAt?: number };
 export type Pulse = {
   type: 'pulse'; seq: number; at: number; visible: boolean; lastInput: number;
   playing: boolean; exempt: boolean; intentReady: boolean;
@@ -34,6 +34,17 @@ export function reconcile(site: Site, usage: Usage | undefined, now: number): Us
   if (next.cooldownUntil && next.cooldownUntil <= now) {
     next.cooldownUntil = 0;
     next.session = 0;
+    delete next.lastActiveAt;
+  } else if (
+    site.limit !== 'daily' &&
+    !next.cooldownUntil &&
+    next.session > 0 &&
+    next.lastActiveAt &&
+    now - next.lastActiveAt >= site.cooldown * minute
+  ) {
+    // Grant a fresh session after staying away for at least a full cooldown break.
+    next.session = 0;
+    delete next.lastActiveAt;
   }
   return next;
 }
@@ -98,12 +109,16 @@ export class Engine {
         continue;
       }
       const take = Math.min(boundary - cursor, remaining(site, usage));
-      if (site.limit !== 'daily') usage.session += take;
+      if (site.limit !== 'daily') {
+        usage.session += take;
+        if (take > 0) usage.lastActiveAt = cursor + take;
+      }
       if (site.limit !== 'session') usage.daily += take;
       cursor += take;
       this.charging ||= take > 0;
       if (site.limit !== 'daily' && usage.session >= site.session * minute) {
         usage.cooldownUntil = cursor + site.cooldown * minute;
+        delete usage.lastActiveAt;
       }
     }
     return reconcile(site, usage, current.at);

@@ -77,7 +77,7 @@ test('06:00 reset preserves a live cooldown and splits a verified interval', () 
   const pulse = { source: 'tab', host: site.host, seq: 1, visible: true, lastInput: 0, playing: true, exempt: false, intentReady: true };
   engine.sample(site, { ...pulse, at: reset - 500 }, state);
   engine.sample(site, { ...pulse, seq: 2, at: reset + 500 }, state);
-  assert.deepEqual(state, { day: reset, daily: 500, session: 21_000, cooldownUntil: 0 });
+  assert.deepEqual(state, { day: reset, daily: 500, session: 21_000, cooldownUntil: 0, lastActiveAt: reset + 500 });
   state.cooldownUntil = reset + 100_000_000;
   assert.equal(reconcile(site, state, reset + 90_000_000).cooldownUntil, reset + 100_000_000);
 });
@@ -153,4 +153,33 @@ test('intent session persists only hostnames across worker reloads and clears cl
   assert.deepEqual(reloaded.list(), ['facebook.com']);
   await reloaded.clear();
   assert.deepEqual(backing.timefenceIntentReady, []);
+});
+
+test('partial session resets after a full cooldown break without resetting daily usage', () => {
+  const f = fixture('facebook.com', { limit: 'both', session: 10, cooldown: 30, daily: 60 });
+  f.advance(0);
+  for (let i = 0; i < 540; i++) f.advance(1000);
+  assert.equal(remaining(f.site, f.usage), 60_000);
+  assert.equal(f.usage.cooldownUntil, 0);
+  assert.equal(f.usage.lastActiveAt, f.time);
+
+  const restored = JSON.parse(JSON.stringify(f.usage));
+  // Clock skew backwards must not wipe the partial session.
+  assert.equal(reconcile(f.site, structuredClone(restored), f.time - 5_000).session, 540_000);
+  // 1 ms before full 30-minute break: still 1 minute left.
+  const justBefore = reconcile(f.site, structuredClone(restored), f.time + 1_800_000 - 1);
+  assert.equal(justBefore.session, 540_000);
+  assert.equal(remaining(f.site, justBefore), 60_000);
+  // At exactly 30 minutes away: session resets to full 10 minutes, daily stays at 9 minutes.
+  const afterBreak = reconcile(f.site, structuredClone(restored), f.time + 1_800_000);
+  assert.equal(afterBreak.session, 0);
+  assert.equal(afterBreak.daily, 540_000);
+  assert.equal(afterBreak.lastActiveAt, undefined);
+  assert.equal(remaining(f.site, afterBreak), 600_000);
+
+  // Hitting the full 10 minutes clears lastActiveAt and engages the hard cooldown.
+  for (let i = 0; i < 60; i++) f.advance(1000);
+  assert.equal(f.usage.cooldownUntil, f.time + 1_800_000);
+  assert.equal(f.usage.lastActiveAt, undefined);
+  assert.equal(blockUntil(f.site, reconcile(f.site, structuredClone(f.usage), f.time + 1_799_999), f.time + 1_799_999), f.usage.cooldownUntil);
 });
