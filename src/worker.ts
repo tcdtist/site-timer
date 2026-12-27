@@ -1,12 +1,17 @@
 import { badgeFor, type SiteStatus } from './badge.js';
 import { Engine, blockUntil, maxGap, reconcile, remaining, type Pulse, type Usage } from './engine.js';
-import { hostname, minute, newSite, origins, settingsPatch, siteFor, warningMs, type Site } from './sites.js';
+import { hostname, intentBuckets, minute, newSite, origins, settingsPatch, siteFor, warningMs, type IntentBucket, type IntentCounts, type Site } from './sites.js';
 import { domain, TabScope, type TrackingMode } from './tab-scope.js';
 
-type State = { sites: Site[]; usage: Record<string, Usage>; mode?: TrackingMode };
+type State = {
+  sites: Site[];
+  usage: Record<string, Usage>;
+  mode?: TrackingMode;
+  intents?: Record<string, IntentCounts>;
+};
 type ScopeMessage = { type: 'scope' } | { type: 'scope-mode'; mode: TrackingMode } |
   { type: 'pick' | 'unpick'; id: number };
-type PopupMessage = { type: 'view' } | { type: 'add' | 'remove'; host: string } |
+type PopupMessage = { type: 'view' } | { type: 'add' | 'remove' | 'clear-intents'; host: string } |
   { type: 'update'; host: string; patch: Partial<Site> } | { type: 'move'; host: string; target: string };
 
 const storageKey = 'timefence';
@@ -345,10 +350,13 @@ async function popup(msg: PopupMessage) {
       if (until > now) state.usage[host] = { day: 0, daily: 0, session: 0, cooldownUntil: until };
       // Required or policy-locked permissions cannot be revoked, but removing the limit must still persist.
       await chrome.permissions.remove({ origins: origins(host) }).catch(() => false);
+      if (state.intents) delete state.intents[host];
+    } else if (msg.type === 'clear-intents') {
+      if (state.intents) delete state.intents[host];
     }
     await persist();
     if (msg.type === 'add' || msg.type === 'remove') await syncScripts(true);
-    else await refreshActiveBadge();
+    else if (msg.type !== 'clear-intents') await refreshActiveBadge();
   }
   const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   const [win, idle] = await Promise.all([
@@ -368,6 +376,7 @@ async function popup(msg: PopupMessage) {
       status: info.status,
       totalMs: info.totalMs,
       onCurrentTab: info.onCurrentTab,
+      intents: state.intents?.[site.host] ?? {},
     };
   });
   const activeView = views.find(v => v.onCurrentTab);
@@ -398,18 +407,28 @@ chrome.runtime.onConnect.addListener(port => {
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg || sender.id !== chrome.runtime.id) return;
-  const pageMessage = msg.type === 'pulse' || msg.type === 'observe';
+  const pageMessage = msg.type === 'pulse' || msg.type === 'observe' || msg.type === 'intent-log';
   if (pageMessage ? sender.frameId !== 0 || sender.tab?.id === undefined
     : sender.url !== chrome.runtime.getURL('popup.html')) return;
   const scopeMessage = ['scope', 'scope-mode', 'pick', 'unpick'].includes(msg.type);
-  if (!pageMessage && !scopeMessage && !['view', 'add', 'update', 'move', 'remove'].includes(msg.type)) return;
-  if (!pageMessage && msg.type !== 'view' && msg.type !== 'scope') invalidate();
+  if (!pageMessage && !scopeMessage && !['view', 'add', 'update', 'move', 'remove', 'clear-intents'].includes(msg.type)) return;
+  if (!pageMessage && msg.type !== 'view' && msg.type !== 'scope' && msg.type !== 'clear-intents') invalidate();
 
   const ticket = generation;
   enqueue(async () => {
     if (msg.type === 'observe') {
       const site = eligible(sender.tab!.id!, sender.url);
       return site ? { media: site.method === 'media' } : false;
+    }
+    if (msg.type === 'intent-log') {
+      const site = eligible(sender.tab!.id!, sender.url);
+      if (!site || !intentBuckets.includes(msg.bucket as IntentBucket)) return false;
+      const bucket = msg.bucket as IntentBucket;
+      state.intents ??= {};
+      const counts = (state.intents[site.host] ??= {});
+      counts[bucket] = (counts[bucket] ?? 0) + 1;
+      await persist();
+      return true;
     }
     if (msg.type === 'pulse') {
       // An unrelated focus change can invalidate a sample without ending observation.

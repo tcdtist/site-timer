@@ -1,4 +1,4 @@
-import { hostname, type Limit, type Method, type Site } from './sites.js';
+import { hostname, intentBuckets, intentLabels, type Limit, type Method, type Site } from './sites.js';
 import { currentHost, grant, request, type SiteView } from './popup-client.js';
 
 // Keep the toolbar popup sized to 344 px and notify the worker so OS focus shifting
@@ -245,6 +245,30 @@ function renderTimer(site: SiteView) {
   }
 }
 
+function limitSummaryText(site: Site) {
+  const reset = String(site.reset).padStart(2, '0') + ':00';
+  if (site.limit === 'session') return `${site.session}m / ${site.cooldown}m break`;
+  if (site.limit === 'daily') return `${site.daily}m/day · ${reset}`;
+  return `${site.session}m · ${site.daily}m/day`;
+}
+
+function renderIntentStats(site: SiteView) {
+  const entries = intentBuckets
+    .map(bucket => ({ bucket, count: site.intents?.[bucket] ?? 0 }))
+    .filter(item => item.count > 0)
+    .sort((a, b) => b.count - a.count);
+  const box = byId('intent-stats');
+  box.hidden = entries.length === 0;
+  if (!entries.length) return;
+  const pills = byId('intent-pills');
+  pills.replaceChildren(...entries.map(({ bucket, count }) => {
+    const pill = document.createElement('span');
+    pill.className = 'intent-pill';
+    pill.textContent = `${intentLabels[bucket]} · ${count}`;
+    return pill;
+  }));
+}
+
 function renderPanel() {
   const site = current();
   const panel = byId('panel');
@@ -254,8 +278,10 @@ function renderPanel() {
   if (!site) return;
   panel.setAttribute('aria-labelledby', 'tab-' + site.host);
   byId('hostname').textContent = site.host;
+  byId('limit-summary-value').textContent = limitSummaryText(site);
   renderTimer(site);
   byId<HTMLInputElement>('intent').checked = site.intent;
+  renderIntentStats(site);
   document.querySelectorAll<HTMLButtonElement>('[data-limit]').forEach(b =>
     b.setAttribute('aria-pressed', String(b.dataset.limit === site.limit)));
   const rows = byId('limit-rows');
@@ -362,6 +388,10 @@ byId<HTMLInputElement>('intent').addEventListener('change', event => {
   const site = current();
   if (site) void update(site, { intent: (event.target as HTMLInputElement).checked });
 });
+byId('clear-intents').addEventListener('click', () => {
+  const site = current();
+  if (site) void write({ type: 'clear-intents', host: site.host }, site.host);
+});
 tabs.addEventListener('keydown', event => {
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
   const pinned = sites.filter(s => s.pinned);
@@ -386,7 +416,10 @@ async function refresh() {
     if (firstLoad || !current()) selected = pickInitialHost(next);
     const site = current();
     if (firstLoad || !site) render();
-    else renderTimer(site);
+    else {
+      renderTimer(site);
+      renderIntentStats(site);
+    }
   } catch (error) {
     showError(error instanceof Error ? error.message : 'Could not load limits.');
   }

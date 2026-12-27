@@ -41,17 +41,18 @@
           <button id="pick-tab" class="primary" type="button" hidden></button>
         </div>
       </section>
-      <section class="settings" aria-labelledby="limit-heading">
-        <div class="settings-head">
-          <h2 id="limit-heading">Limit</h2>
-          <div class="segments" role="group" aria-label="Limit type">
-            <button data-limit="session" aria-pressed="true">Session</button>
-            <button data-limit="daily" aria-pressed="false">Daily</button>
-            <button data-limit="both" aria-pressed="false">Both</button>
-          </div>
+      <details class="settings" id="limit-details">
+        <summary class="section-summary" id="limit-heading">
+          <span>Limit</span>
+          <span id="limit-summary-value" class="summary-meta"></span>
+        </summary>
+        <div class="segments" role="group" aria-label="Limit type">
+          <button data-limit="session" aria-pressed="true">Session</button>
+          <button data-limit="daily" aria-pressed="false">Daily</button>
+          <button data-limit="both" aria-pressed="false">Both</button>
         </div>
         <div class="setting-rows" id="limit-rows"></div>
-      </section>
+      </details>
       <details class="method" id="advanced">
         <summary id="method-heading">Options</summary>
         <div class="tracking-row">
@@ -91,6 +92,14 @@
           </div>
         </div>
         <label class="intent-row"><input id="intent" type="checkbox"> Ask purpose when opening</label>
+        <div class="intent-stats" id="intent-stats" hidden>
+          <div class="intent-stats-head">
+            <span>Purpose counts</span>
+            <button type="button" id="clear-intents" class="link-btn">Clear</button>
+          </div>
+          <div class="intent-pills" id="intent-pills"></div>
+          <p class="privacy-hint">Category counts only. Custom text is never saved.</p>
+        </div>
       </details>
     </div>
     <div id="empty" class="empty" hidden>

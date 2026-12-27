@@ -60,9 +60,13 @@ for (const channel of channels) {
         await assertFits();
         await popup.getByRole('tab', { name: 'YouTube' }).press('ArrowLeft');
       }
+      assert.equal(await popup.locator('#limit-details').evaluate(el => el.open), false);
+      assert.equal(await popup.locator('#limit-summary-value').textContent(), '10m / 30m break');
+      await popup.locator('#limit-details > summary').press('Enter');
       await popup.getByRole('button', { name: 'Both' }).press('Enter');
       await popup.getByRole('button', { name: 'Both', pressed: true }).waitFor();
       assert.equal(await popup.locator('#limit-rows .setting-row').count(), 4);
+      assert.equal(await popup.locator('#limit-summary-value').textContent(), '10m · 60m/day');
       await popup.locator('#advanced > summary').press('Enter');
       assert.equal(await popup.locator('#intent').evaluate(el => el.getBoundingClientRect().width), 15);
       await popup.locator('#intent').press('Space');
@@ -226,6 +230,7 @@ for (const channel of channels) {
       assert.equal(await yt.getAttribute('aria-selected'), 'true');
       assert.equal(await popup.locator('#timer').textContent(), '60:00');
       await fb.click();
+      await popup.locator('#limit-details > summary').click();
       await popup.getByRole('button', { name: 'Decrease Session limit' }).click();
       await popup.waitForFunction(() => document.querySelector('#timer')?.textContent === '05:00');
       await popup.locator('#advanced > summary').click();
@@ -442,6 +447,59 @@ for (const channel of channels) {
       const autoPopup = await context.newPage();
       await autoPopup.goto(new URL('popup.html', worker.url()).href);
       await autoPopup.getByRole('tab', { name: 'Facebook', selected: true }).waitFor();
+      assert.equal(await autoPopup.locator('#limit-details').evaluate(el => el.open), false);
+
+      // Enable Ask purpose when opening, submit a custom reason via CDP piercing the closed shadow root,
+      // and verify the typed text is discarded while only the anonymous category count is stored.
+      await autoPopup.locator('#advanced > summary').click();
+      await autoPopup.locator('#intent').check();
+      await autoPopup.waitForFunction(() => document.querySelector('#intent').checked);
+      const intentPage = await context.newPage();
+      await intentPage.route('https://www.facebook.com/intent-test', route => route.fulfill({
+        contentType: 'text/html',
+        body: '<main style="padding:40px;font:16px system-ui">FB Feed</main>',
+      }));
+      await intentPage.goto('https://www.facebook.com/intent-test');
+      await intentPage.bringToFront();
+      const cdp = await context.newCDPSession(intentPage);
+      const findNode = async predicate => {
+        const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
+        const stack = [root];
+        while (stack.length) {
+          const node = stack.pop();
+          if (predicate(node)) return node;
+          if (node.shadowRoots) stack.push(...node.shadowRoots);
+          if (node.children) stack.push(...node.children);
+        }
+      };
+      const attrOf = (node, name) => {
+        const attrs = node.attributes ?? [];
+        const i = attrs.indexOf(name);
+        return i >= 0 ? attrs[i + 1] : undefined;
+      };
+      const waitForNode = async predicate => {
+        const deadline = Date.now() + 10_000;
+        while (Date.now() < deadline) {
+          const node = await findNode(predicate);
+          if (node) return node;
+          await new Promise(r => setTimeout(r, 150));
+        }
+        assert.fail('Timed out waiting for closed shadow DOM node');
+      };
+      const inputNode = await waitForNode(n => n.nodeName === 'INPUT' && attrOf(n, 'aria-label') === 'Custom reason');
+      await cdp.send('DOM.focus', { nodeId: inputNode.nodeId });
+      await intentPage.keyboard.type('secret-personal-note-xyz');
+      await intentPage.keyboard.press('Enter');
+      await intentPage.waitForFunction(() => document.activeElement?.tagName !== 'DIV');
+      const afterIntent = await worker.evaluate(async () => (await chrome.storage.local.get('timefence')).timefence);
+      assert.equal(afterIntent.intents?.['facebook.com']?.custom, 1);
+      assert.doesNotMatch(JSON.stringify(afterIntent), /secret-personal-note-xyz/);
+
+      // Popup displays anonymous purpose count and Clear removes it.
+      await autoPopup.getByText('Custom · 1').waitFor({ timeout: 5_000 });
+      await autoPopup.getByRole('button', { name: 'Clear' }).click();
+      await autoPopup.waitForFunction(() => document.querySelector('#intent-stats').hidden);
+      await cdp.detach();
       await autoPopup.close();
     } finally {
       await context?.close();

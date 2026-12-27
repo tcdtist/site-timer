@@ -16,11 +16,293 @@
   let pending = false;
   let misses = 0;
   let dialog: HTMLDialogElement | undefined;
-  let status: HTMLElement | undefined;
+  let countdownEl: HTMLElement | undefined;
+  let statusEl: HTMLElement | undefined;
   let mode = '';
   let warning: HTMLElement | undefined;
   let previousVideo = new WeakMap<HTMLVideoElement, { position: number; at: number; rate: number }>();
   let wasExempt = false;
+
+  const PRESETS: ReadonlyArray<readonly [string, string]> = [
+    ['notifications', 'Notifications'],
+    ['ai_news', 'AI news'],
+    ['posting', 'Posting'],
+    ['work', 'Work'],
+    ['quick_check', 'Quick check'],
+  ];
+
+  const DIALOG_CSS = `
+    :host { all: initial; }
+    * { box-sizing: border-box; }
+    dialog {
+      --bg: #ffffff;
+      --surface: #f4f4f5;
+      --surface-hover: #e4e4e7;
+      --text: #111827;
+      --muted: #52525b;
+      --border: #e4e4e7;
+      --accent: #111827;
+      --accent-text: #ffffff;
+      --focus: #2563eb;
+      --danger: #dc2626;
+      --danger-soft: #dc262614;
+      --shadow: 0 24px 64px -16px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(0, 0, 0, 0.05);
+      color-scheme: light dark;
+      width: min(392px, calc(100vw - 32px));
+      padding: 22px;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      background: var(--bg);
+      color: var(--text);
+      box-shadow: var(--shadow);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 14px;
+      line-height: 1.45;
+      margin: auto;
+      animation: tf-in 160ms ease-out;
+    }
+    @media (prefers-color-scheme: dark) {
+      dialog {
+        --bg: #18181b;
+        --surface: #27272a;
+        --surface-hover: #323238;
+        --text: #f4f4f5;
+        --muted: #a1a1aa;
+        --border: #35353c;
+        --accent: #f4f4f5;
+        --accent-text: #18181b;
+        --focus: #60a5fa;
+        --danger: #f87171;
+        --danger-soft: #ef444424;
+        --shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.06);
+      }
+    }
+    @keyframes tf-in {
+      from { opacity: 0; transform: translateY(6px) scale(0.985); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      dialog { animation: none; }
+    }
+    dialog::backdrop {
+      background: rgba(9, 9, 11, 0.48);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+    }
+    .tf-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .tf-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+      letter-spacing: -0.15px;
+    }
+    .tf-brand svg { width: 16px; height: 16px; flex: none; color: #0f766e; }
+    @media (prefers-color-scheme: dark) {
+      .tf-brand svg { color: #2dd4bf; }
+    }
+    .tf-pill {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      max-width: 180px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .tf-pill.danger {
+      color: var(--danger);
+      background: var(--danger-soft);
+      border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
+    }
+    h2 {
+      margin: 0 0 4px;
+      font-size: 19px;
+      font-weight: 720;
+      letter-spacing: -0.35px;
+      line-height: 1.25;
+      color: var(--text);
+    }
+    .tf-sub {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+    .tf-countdown {
+      margin: 14px 0 4px;
+      font-size: 46px;
+      font-weight: 740;
+      letter-spacing: -1.6px;
+      line-height: 1.05;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+    }
+    .tf-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin: 16px 0 14px;
+    }
+    button, a.tf-link-btn, input {
+      font: inherit;
+      color: inherit;
+    }
+    .tf-chip {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 8px 13px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 560;
+      cursor: pointer;
+      transition: background 120ms ease, border-color 120ms ease, transform 80ms ease;
+    }
+    .tf-chip:hover { background: var(--surface-hover); border-color: var(--muted); }
+    .tf-chip:active { transform: scale(0.97); }
+    button:focus-visible, input:focus-visible, a:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
+    .tf-divider {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--muted);
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-bottom: 10px;
+    }
+    .tf-divider::before, .tf-divider::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: var(--border);
+    }
+    .tf-form {
+      display: flex;
+      gap: 8px;
+      align-items: stretch;
+    }
+    .tf-input {
+      flex: 1;
+      min-width: 0;
+      padding: 9px 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13.5px;
+    }
+    .tf-input::placeholder { color: var(--muted); }
+    .tf-primary {
+      appearance: none;
+      border: 0;
+      border-radius: 10px;
+      padding: 9px 14px;
+      background: var(--accent);
+      color: var(--accent-text);
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: opacity 120ms ease;
+    }
+    .tf-primary:hover:not(:disabled) { opacity: 0.88; }
+    .tf-primary:disabled { opacity: 0.38; cursor: not-allowed; }
+    .tf-note {
+      margin: 8px 0 0;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .tf-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 16px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .tf-ghost {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12.5px;
+      font-weight: 560;
+      padding: 5px 8px;
+      margin-left: -8px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .tf-ghost:hover { background: var(--surface); color: var(--text); }
+    a.tf-link-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      text-decoration: none;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--focus);
+      padding: 5px 8px;
+      border-radius: 8px;
+    }
+    a.tf-link-btn:hover { background: var(--surface); }
+    a.tf-link-block {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      margin-top: 14px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      text-decoration: none;
+      font-size: 13.5px;
+      font-weight: 600;
+    }
+    a.tf-link-block:hover { background: var(--surface-hover); }
+  `;
+
+  function friendlyHost() {
+    const raw = location.hostname.replace(/^www\./i, '');
+    if (/(^|\.)facebook\.com\.?$/i.test(raw)) return 'Facebook';
+    if (/(^|\.)youtube\.com\.?$/i.test(raw)) return 'YouTube';
+    return raw || 'this site';
+  }
+
+  function hourglassSvg() {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2.1');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M6 3h12M6 21h12M7 3v3a5 5 0 0 0 5 5 5 5 0 0 0 5-5V3M7 21v-3a5 5 0 0 1 5-5 5 5 0 0 1 5 5v3');
+    svg.append(path);
+    return svg;
+  }
 
   function visibleVideo(video: HTMLVideoElement) {
     const box = video.getBoundingClientRect();
@@ -59,59 +341,159 @@
     if (!warning) {
       warning = document.createElement('div');
       warning.setAttribute('role', 'status');
-      warning.style.cssText = 'position:fixed;bottom:12px;right:12px;z-index:2147483647;padding:10px 14px;border-radius:8px;background:#202124;color:white;font:14px system-ui;pointer-events:none';
+      warning.style.cssText = 'position:fixed;bottom:14px;right:14px;z-index:2147483647;padding:10px 14px;border-radius:10px;background:#18181b;color:#f4f4f5;border:1px solid #35353c;box-shadow:0 8px 24px rgba(0,0,0,.28);font:500 13.5px system-ui,-apple-system,sans-serif;pointer-events:none';
     }
     const parent = document.fullscreenElement;
     (parent && !(parent instanceof HTMLVideoElement) ? parent : document.documentElement).append(warning);
-    warning.textContent = `TimeFence · ${seconds}s left. Save any drafts if needed.`;
+    warning.textContent = `TimeFence · ${seconds}s left — save any drafts if needed.`;
   }
 
   function closeDialog() {
     dialog?.close();
     dialog?.remove();
     dialog = undefined;
-    status = undefined;
+    countdownEl = undefined;
+    statusEl = undefined;
     mode = '';
+  }
+
+  function completeIntent(bucket: string) {
+    // Only send the anonymous category bucket; custom typed text is never transmitted or stored.
+    void chrome.runtime.sendMessage({ type: 'intent-log', bucket }).catch(() => undefined);
+    intentReady = true;
+    lastInput = Date.now();
+    closeDialog();
+    void pulse();
   }
 
   function showDialog(nextMode: 'block' | 'intent', facebook: boolean) {
     if (mode === nextMode && dialog?.open && dialog.isConnected) return;
     closeDialog();
     mode = nextMode;
+
     const host = document.createElement('div');
     const shadow = host.attachShadow({ mode: 'closed' });
     const style = document.createElement('style');
-    style.textContent = 'dialog{color-scheme:light dark;color:CanvasText;background:Canvas;border:1px solid GrayText;border-radius:12px;padding:24px;max-width:min(360px,80vw);font:16px system-ui}dialog::backdrop{background:#000a}h2{font-size:20px;margin-top:0}button,a{margin:4px;font:inherit;color:inherit}';
+    style.textContent = DIALOG_CSS;
+
     dialog = document.createElement('dialog');
     dialog.setAttribute('aria-labelledby', 'tf-heading');
     dialog.addEventListener('cancel', event => event.preventDefault());
+
+    const head = document.createElement('div');
+    head.className = 'tf-head';
+    const brand = document.createElement('span');
+    brand.className = 'tf-brand';
+    brand.append(hourglassSvg(), document.createTextNode('TimeFence'));
+    const pill = document.createElement('span');
+    pill.className = nextMode === 'block' ? 'tf-pill danger' : 'tf-pill';
+    pill.textContent = nextMode === 'block' ? 'Limit reached' : location.hostname.replace(/^www\./i, '');
+    head.append(brand, pill);
+
     const heading = document.createElement('h2');
     heading.id = 'tf-heading';
-    heading.textContent = nextMode === 'block' ? 'TimeFence · Time is up' : 'Why are you opening this site?';
-    status = document.createElement('p');
-    dialog.append(heading, status);
+    dialog.append(head, heading);
+
     if (nextMode === 'intent') {
-      for (const label of ['Notifications', 'AI news', 'Posting', 'Work', 'Skip']) {
+      heading.textContent = `Why are you opening ${friendlyHost()}?`;
+      const sub = document.createElement('p');
+      sub.className = 'tf-sub';
+      sub.textContent = 'Take a quick breath and pick an intention.';
+
+      const chips = document.createElement('div');
+      chips.className = 'tf-chips';
+      for (const [bucket, label] of PRESETS) {
         const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'tf-chip';
         button.textContent = label;
         button.addEventListener('click', event => {
           if (!event.isTrusted) return;
-          intentReady = true;
-          lastInput = Date.now();
-          closeDialog();
-          void pulse();
+          completeIntent(bucket);
         });
-        dialog.append(button);
+        chips.append(button);
+      }
+
+      const divider = document.createElement('div');
+      divider.className = 'tf-divider';
+      divider.textContent = 'or';
+
+      const form = document.createElement('form');
+      form.className = 'tf-form';
+      const customInput = document.createElement('input');
+      customInput.type = 'text';
+      customInput.className = 'tf-input';
+      customInput.placeholder = 'Type a quick reason…';
+      customInput.maxLength = 80;
+      customInput.autocomplete = 'off';
+      customInput.spellcheck = false;
+      customInput.setAttribute('aria-label', 'Custom reason');
+
+      const submit = document.createElement('button');
+      submit.type = 'submit';
+      submit.className = 'tf-primary';
+      submit.textContent = 'Continue';
+      submit.disabled = true;
+
+      for (const evt of ['keydown', 'keyup', 'keypress'] as const) {
+        customInput.addEventListener(evt, event => event.stopPropagation());
+      }
+      customInput.addEventListener('input', () => {
+        submit.disabled = !customInput.value.trim();
+      });
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        if (!customInput.value.trim()) return;
+        customInput.value = '';
+        completeIntent('custom');
+      });
+      form.append(customInput, submit);
+
+      const note = document.createElement('p');
+      note.className = 'tf-note';
+      note.textContent = 'Custom text is never saved — only category counts stay local.';
+
+      const footer = document.createElement('div');
+      footer.className = 'tf-footer';
+      const skip = document.createElement('button');
+      skip.type = 'button';
+      skip.className = 'tf-ghost';
+      skip.textContent = 'Skip for now';
+      skip.addEventListener('click', event => {
+        if (!event.isTrusted) return;
+        completeIntent('skip');
+      });
+      footer.append(skip);
+      if (facebook) {
+        const link = document.createElement('a');
+        link.className = 'tf-link-btn';
+        link.href = 'https://www.facebook.com/messages/';
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = 'Open Messages ↗';
+        footer.append(link);
+      }
+      dialog.append(sub, chips, divider, form, note, footer);
+    } else {
+      heading.textContent = 'Time is up';
+      countdownEl = document.createElement('div');
+      countdownEl.className = 'tf-countdown';
+      countdownEl.textContent = '00:00';
+      statusEl = document.createElement('p');
+      statusEl.className = 'tf-sub';
+      statusEl.textContent = 'Your tab and drafts stay open underneath.';
+      dialog.append(countdownEl, statusEl);
+      if (facebook) {
+        const link = document.createElement('a');
+        link.className = 'tf-link-block';
+        link.href = 'https://www.facebook.com/messages/';
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = 'Open Messages in a new tab ↗';
+        dialog.append(link);
       }
     }
-    if (facebook) {
-      const link = document.createElement('a');
-      link.href = 'https://www.facebook.com/messages/';
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      link.textContent = 'Open Messages in a new tab';
-      dialog.append(link);
-    }
+
     shadow.append(style, dialog);
     document.documentElement.append(host);
     // Remove the wrapper when the dialog is discarded.
@@ -166,7 +548,14 @@
         if (signal.aborted) return;
         for (const element of document.querySelectorAll('video,audio')) (element as HTMLMediaElement).pause();
         showDialog('block', facebook);
-        if (status) status.textContent = `Available again in ${Math.floor(left / 60)}m ${left % 60}s.`;
+        if (countdownEl) {
+          const mins = String(Math.floor(left / 60)).padStart(2, '0');
+          const secs = String(left % 60).padStart(2, '0');
+          countdownEl.textContent = `${mins}:${secs}`;
+        }
+        if (statusEl) {
+          statusEl.textContent = 'Available again when the countdown ends. Your drafts stay open underneath.';
+        }
       } else if (value.intent && !intentReady) {
         showDialog('intent', facebook);
       } else {
