@@ -499,7 +499,75 @@ for (const channel of channels) {
       await autoPopup.getByText('Custom · 1').waitFor({ timeout: 5_000 });
       await autoPopup.getByRole('button', { name: 'Clear' }).click();
       await autoPopup.waitForFunction(() => document.querySelector('#intent-stats').hidden);
+
+      // Navigating within Facebook (full document load, reload, /messages -> profile, or new tab)
+      // must NOT re-show the intent modal during an active visit.
+      const hasIntentModal = async page => {
+        const session = await context.newCDPSession(page);
+        try {
+          const { root } = await session.send('DOM.getDocument', { depth: -1, pierce: true });
+          const stack = [root];
+          while (stack.length) {
+            const node = stack.pop();
+            if (node.nodeName === 'INPUT' && attrOf(node, 'aria-label') === 'Custom reason') return true;
+            if (node.shadowRoots) stack.push(...node.shadowRoots);
+            if (node.children) stack.push(...node.children);
+          }
+          return false;
+        } finally {
+          await session.detach();
+        }
+      };
+      await intentPage.route('https://www.facebook.com/**', route => route.fulfill({
+        contentType: 'text/html',
+        body: '<main style="padding:40px;font:16px system-ui">FB Profile</main>',
+      }));
+      await intentPage.goto('https://www.facebook.com/profile.php?id=123');
+      await intentPage.bringToFront();
+      await new Promise(r => setTimeout(r, 1_500));
+      assert.equal(await hasIntentModal(intentPage), false, 'same-tab profile navigation must not re-prompt');
+
+      await intentPage.reload();
+      await new Promise(r => setTimeout(r, 1_500));
+      assert.equal(await hasIntentModal(intentPage), false, 'reload must not re-prompt');
+
+      await intentPage.goto('https://www.facebook.com/messages/t/friend');
+      await new Promise(r => setTimeout(r, 400));
+      await intentPage.goto('https://www.facebook.com/friend-profile');
+      await new Promise(r => setTimeout(r, 1_500));
+      assert.equal(await hasIntentModal(intentPage), false, 'leaving /messages after acknowledging intent must not re-prompt');
+
+      const secondFbTab = await context.newPage();
+      await secondFbTab.route('https://www.facebook.com/**', route => route.fulfill({
+        contentType: 'text/html',
+        body: '<main style="padding:40px;font:16px system-ui">Second FB Tab</main>',
+      }));
+      await secondFbTab.goto('https://www.facebook.com/another-profile');
+      await secondFbTab.bringToFront();
+      await new Promise(r => setTimeout(r, 1_500));
+      assert.equal(await hasIntentModal(secondFbTab), false, 'new tab opened during active Facebook visit must not re-prompt');
+
+      // Closing all Facebook tabs resets the session acknowledgement so the next visit asks again.
       await cdp.detach();
+      for (const page of context.pages()) {
+        if (page.url().includes('facebook.com')) await page.close();
+      }
+      await worker.evaluate(() => new Promise(r => setTimeout(r, 500)));
+      const reopenPage = await context.newPage();
+      await reopenPage.route('https://www.facebook.com/**', route => route.fulfill({
+        contentType: 'text/html',
+        body: '<main style="padding:40px;font:16px system-ui">Reopened FB</main>',
+      }));
+      await reopenPage.goto('https://www.facebook.com/after-close');
+      await reopenPage.bringToFront();
+      const deadline = Date.now() + 10_000;
+      let reappeared = false;
+      while (Date.now() < deadline) {
+        if (await hasIntentModal(reopenPage)) { reappeared = true; break; }
+        await new Promise(r => setTimeout(r, 150));
+      }
+      assert.equal(reappeared, true, 'intent modal must appear again after closing all Facebook tabs');
+
       await autoPopup.close();
     } finally {
       await context?.close();

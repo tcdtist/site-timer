@@ -1,5 +1,6 @@
 import { badgeFor, type SiteStatus } from './badge.js';
 import { Engine, blockUntil, maxGap, reconcile, remaining, type Pulse, type Usage } from './engine.js';
+import { IntentSession } from './intent-session.js';
 import { hostname, intentBuckets, minute, newSite, origins, settingsPatch, siteFor, warningMs, type IntentBucket, type IntentCounts, type Site } from './sites.js';
 import { domain, TabScope, type TrackingMode } from './tab-scope.js';
 
@@ -17,6 +18,7 @@ type PopupMessage = { type: 'view' } | { type: 'add' | 'remove' | 'clear-intents
 const storageKey = 'timefence';
 const engine = new Engine();
 const picks = new TabScope();
+const intents = new IntentSession();
 const popupPorts = new Map<chrome.runtime.Port, number>();
 let state: State;
 let granted = new Set<string>();
@@ -30,7 +32,7 @@ function persist() {
 function enqueue<T>(job: () => Promise<T>) {
   const result = queue.then(async () => {
     if (!state) {
-      await picks.load();
+      await Promise.all([picks.load(), intents.load()]);
       await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
       const data = (await chrome.storage.local.get(storageKey))[storageKey] as State | undefined;
       state = data ?? { sites: ['facebook.com', 'youtube.com'].map(newSite), usage: {} };
@@ -164,11 +166,29 @@ async function refreshActiveBadge() {
   await applyTabBadge(tab.id, tab.url, info.status, info.left, info.blocked, now);
 }
 
+function intentReadyFor(site: Site) {
+  return !site.intent || intents.has(site.host);
+}
+
+async function pruneIntents() {
+  for (const host of intents.list()) {
+    if (!granted.has(host)) {
+      await intents.remove(host);
+      continue;
+    }
+    const open = state.mode === 'tabs'
+      ? picks.list().some(pick => pick.site === host)
+      : (await chrome.tabs.query({ url: origins(host) })).length > 0;
+    if (!open) await intents.remove(host);
+  }
+}
+
 async function syncScripts(inject: boolean) {
   const previousOrigins = [...granted].flatMap(origins);
   const permitted = await Promise.all(state.sites.map(async ({ host }) =>
     await chrome.permissions.contains({ origins: origins(host) }) ? host : undefined));
   granted = new Set(permitted.filter((host): host is string => !!host));
+  await pruneIntents();
   const matches = state.mode === 'tabs' ? [] : [...granted].flatMap(origins).sort();
   const [registered] = await chrome.scripting.getRegisteredContentScripts({ ids: [scriptId] });
   const script = { id: scriptId, matches, js: ['content.js'], runAt: 'document_start' as const };
@@ -234,6 +254,7 @@ async function scopeView(msg: ScopeMessage) {
       state.mode = msg.mode;
       await persist();
       await picks.clear();
+      await pruneIntents();
       await syncScripts(true);
       if (msg.mode === 'tabs') {
         const urls = [...granted].flatMap(origins);
@@ -253,6 +274,7 @@ async function scopeView(msg: ScopeMessage) {
   } else if (msg.type === 'unpick') {
     if (!picks.get(msg.id)) throw Error('This tab is no longer selected.');
     await picks.remove(msg.id);
+    await pruneIntents();
     await stopTab(msg.id);
     await refreshActiveBadge();
   }
@@ -263,7 +285,7 @@ async function scopeView(msg: ScopeMessage) {
   };
 }
 
-const disabled = { enabled: false, blockUntil: 0, warningSeconds: 0, intent: false, facebook: false };
+const disabled = { enabled: false, blockUntil: 0, warningSeconds: 0, intent: false, intentReady: true, facebook: false };
 
 async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: number) {
   const tabId = sender.tab?.id;
@@ -285,6 +307,7 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
 
   // Keep counting when the user opened the TimeFence popup bubble on this window.
   const winActive = win.focused || isPopupOpenForWindow(win.id!);
+  const intentReady = intentReadyFor(site);
   let usage = state.usage[site.host];
   if (tab.active && !tab.discarded && winActive && idle !== 'locked' && ticket === generation) {
     const before = JSON.stringify(usage);
@@ -292,7 +315,7 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
       ...msg, source: `${tabId}:${sender.documentId ?? ''}`, host: site.host,
       lastInput: Number.isSafeInteger(msg.lastInput) && msg.lastInput <= msg.at ? msg.lastInput : 0,
       visible: msg.visible === true, playing: msg.playing === true,
-      exempt: msg.exempt === true, intentReady: msg.intentReady === true,
+      exempt: msg.exempt === true, intentReady,
     }, usage);
     if (before !== JSON.stringify(usage)) {
       state.usage[site.host] = usage;
@@ -301,7 +324,9 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
   }
 
   usage = reconcile(site, usage && { ...usage }, now);
-  const blocked = msg.exempt ? 0 : blockUntil(site, usage, now);
+  const siteBlocked = blockUntil(site, usage, now);
+  if (siteBlocked > now) await intents.remove(site.host);
+  const blocked = msg.exempt ? 0 : siteBlocked;
   const left = remaining(site, usage);
   if (tab.active) {
     const status: SiteStatus = msg.exempt ? 'exempt'
@@ -317,7 +342,8 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
   return {
     enabled: true, media: site.method === 'media', blockUntil: blocked,
     warningSeconds: !msg.exempt && !blocked && left <= warningMs ? Math.ceil(left / 1000) : 0,
-    intent: site.intent, facebook: host === 'facebook.com' || !!host?.endsWith('.facebook.com'),
+    intent: site.intent, intentReady: intentReadyFor(site),
+    facebook: host === 'facebook.com' || !!host?.endsWith('.facebook.com'),
   };
 }
 
@@ -336,6 +362,7 @@ async function popup(msg: PopupMessage) {
       throw Error('Site not found.');
     } else if (msg.type === 'update') {
       state.sites[index] = settingsPatch(site, msg.patch);
+      if (!state.sites[index].intent) await intents.remove(host);
     } else if (msg.type === 'move') {
       const target = state.sites.findIndex(item => item.host === msg.target);
       if (target >= 0) {
@@ -351,6 +378,7 @@ async function popup(msg: PopupMessage) {
       // Required or policy-locked permissions cannot be revoked, but removing the limit must still persist.
       await chrome.permissions.remove({ origins: origins(host) }).catch(() => false);
       if (state.intents) delete state.intents[host];
+      await intents.remove(host);
     } else if (msg.type === 'clear-intents') {
       if (state.intents) delete state.intents[host];
     }
@@ -418,7 +446,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   enqueue(async () => {
     if (msg.type === 'observe') {
       const site = eligible(sender.tab!.id!, sender.url);
-      return site ? { media: site.method === 'media' } : false;
+      return site ? { media: site.method === 'media', intentReady: intentReadyFor(site) } : false;
     }
     if (msg.type === 'intent-log') {
       const site = eligible(sender.tab!.id!, sender.url);
@@ -427,7 +455,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       state.intents ??= {};
       const counts = (state.intents[site.host] ??= {});
       counts[bucket] = (counts[bucket] ?? 0) + 1;
-      await persist();
+      await Promise.all([persist(), intents.add(site.host)]);
       return true;
     }
     if (msg.type === 'pulse') {
@@ -449,7 +477,10 @@ chrome.tabs.onActivated.addListener(() => {
 });
 function dropTab(id: number) {
   invalidate();
-  if (!state || picks.get(id)) void enqueue(() => picks.remove(id)).catch(console.error);
+  void enqueue(async () => {
+    await picks.remove(id);
+    await pruneIntents();
+  }).catch(console.error);
 }
 chrome.tabs.onRemoved.addListener(dropTab);
 chrome.tabs.onReplaced.addListener((_added, removed) => dropTab(removed));
@@ -459,6 +490,7 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
   if (!change.url && !changedDocument) return;
   void enqueue(async () => {
     if (state.mode === 'tabs' && picks.get(id)) await reconcileTab(id, change.status === 'complete');
+    if (change.url) await pruneIntents();
     if (tab.active) await refreshActiveBadge();
   }).catch(console.error);
 });
