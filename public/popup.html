@@ -21,49 +21,56 @@
       <div class="site-tabs" id="site-tabs" role="tablist" aria-label="Sites"></div>
       <button class="icon-btn add-btn" id="add" aria-label="Add site" title="Add site">+</button>
     </nav>
-    <section class="tracking" aria-label="Tracking scope">
-      <div class="tracking-row">
-        <label for="tracking-mode">Tracking</label>
-        <div class="select-wrap compact">
-          <select id="tracking-mode" disabled>
-            <option value="sites">Enabled sites</option>
-            <option value="tabs">Selected tabs only</option>
-          </select>
-        </div>
-      </div>
-      <div id="tab-scope" hidden>
-        <div class="tracking-current">
-          <p id="tab-status" role="status"></p>
-          <button id="pick-tab" class="primary" type="button" hidden></button>
-        </div>
-        <details id="picked-tabs">
-          <summary id="picked-summary"></summary>
-          <ul id="picked-list"></ul>
-        </details>
-      </div>
-    </section>
     <p id="popup-error" class="popup-error" role="alert"></p>
     <div id="panel" role="tabpanel" hidden>
-      <section class="summary">
-        <div id="hostname" class="hostname">facebook.com</div>
+      <section class="summary" id="summary-card" data-state="paused">
+        <div class="host-row">
+          <div id="hostname" class="hostname">facebook.com</div>
+          <span id="this-tab-chip" class="chip" hidden>This tab</span>
+        </div>
         <output class="timer" id="timer">—</output>
+        <div class="progress-track" aria-hidden="true">
+          <div class="progress-fill" id="progress-fill"></div>
+        </div>
         <div class="site-status">
-          <div id="timer-caption" class="muted">Loading…</div>
+          <div class="status-label">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="timer-caption" class="muted">Loading…</span>
+          </div>
           <button id="enable" class="primary" hidden>Grant access</button>
+          <button id="pick-tab" class="primary" type="button" hidden></button>
         </div>
       </section>
       <section class="settings" aria-labelledby="limit-heading">
-        <h2 id="limit-heading">Limit</h2>
-        <div class="segments" role="group" aria-label="Limit type">
-          <button data-limit="session" aria-pressed="true">Session</button>
-          <button data-limit="daily" aria-pressed="false">Daily</button>
-          <button data-limit="both" aria-pressed="false">Both</button>
+        <div class="settings-head">
+          <h2 id="limit-heading">Limit</h2>
+          <div class="segments" role="group" aria-label="Limit type">
+            <button data-limit="session" aria-pressed="true">Session</button>
+            <button data-limit="daily" aria-pressed="false">Daily</button>
+            <button data-limit="both" aria-pressed="false">Both</button>
+          </div>
         </div>
         <div class="setting-rows" id="limit-rows"></div>
       </section>
       <details class="method" id="advanced">
-        <summary id="method-heading">Counting method</summary>
-        <label class="sr-only" for="method-select">How time is counted</label>
+        <summary id="method-heading">Options</summary>
+        <div class="tracking-row">
+          <label for="tracking-mode">Tracking</label>
+          <div class="select-wrap compact">
+            <select id="tracking-mode" disabled>
+              <option value="sites">Enabled sites</option>
+              <option value="tabs">Selected tabs only</option>
+            </select>
+          </div>
+        </div>
+        <div id="tab-scope" hidden>
+          <p id="tab-status" role="status"></p>
+          <details id="picked-tabs">
+            <summary id="picked-summary"></summary>
+            <ul id="picked-list"></ul>
+          </details>
+        </div>
+        <label class="field-label" for="method-select">Counting method</label>
         <div class="select-wrap">
           <select id="method-select">
             <option value="interaction">When interacting</option>
