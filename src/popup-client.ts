@@ -6,7 +6,7 @@ export type SiteView = Site & {
 
 export async function request<T = SiteView[]>(message: object): Promise<T> {
   const result = await chrome.runtime.sendMessage(message);
-  if (!result || result.error) throw Error(result?.error ?? 'Không thể kết nối với TimeFence.');
+  if (!result || result.error) throw Error(result?.error ?? 'Could not connect to TimeFence.');
   return result.value;
 }
 

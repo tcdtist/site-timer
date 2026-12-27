@@ -54,7 +54,7 @@ async function write(message: object, nextHost = selected, after?: () => void) {
     void refreshScope();
     after?.();
   } catch (error) {
-    showError(error instanceof Error ? error.message : 'Không thể lưu thay đổi.');
+    showError(error instanceof Error ? error.message : 'Could not save changes.');
   } finally {
     revision++;
     writing = false;
@@ -99,12 +99,12 @@ function row(site:Site,label:string,key:NumericKey,min:number,max:number,step=5)
   const text=document.createElement('span');text.className='setting-label';text.textContent=label;
   const stepper=document.createElement('div');stepper.className='stepper';
   const value=document.createElement('output');value.setAttribute('aria-label',label);
-  value.textContent=key==='reset'?String(site[key]).padStart(2,'0')+':00':site[key]+' phút';
+  value.textContent=key==='reset'?String(site[key]).padStart(2,'0')+':00':site[key]+' min';
   const change = (delta: number) => void update(site, {
     [key]: Math.min(max, Math.max(min, site[key] + delta)),
   }, () => document.getElementById('step-' + key + '-' + (delta > 0 ? 'up' : 'down'))?.focus());
-  const down=btn('Giảm '+label,'−',()=>change(-step));down.id='step-'+key+'-down';down.disabled=site[key]<=min;
-  const up=btn('Tăng '+label,'+',()=>change(step));up.id='step-'+key+'-up';up.disabled=site[key]>=max;
+  const down=btn('Decrease '+label,'−',()=>change(-step));down.id='step-'+key+'-down';down.disabled=site[key]<=min;
+  const up=btn('Increase '+label,'+',()=>change(step));up.id='step-'+key+'-up';up.disabled=site[key]>=max;
   stepper.append(down,value,up);el.append(text,stepper);return el;
 }
 function renderPanel() {
@@ -118,8 +118,8 @@ function renderPanel() {
   byId<HTMLInputElement>('intent').checked = site.intent;
   document.querySelectorAll<HTMLButtonElement>('[data-limit]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.limit===site.limit)));
   const rows=byId('limit-rows');rows.replaceChildren();
-  if(site.limit!=='daily')rows.append(row(site,'Thời gian sử dụng','session',5,240),row(site,'Nghỉ bắt buộc','cooldown',5,240));
-  if(site.limit!=='session')rows.append(row(site,'Hạn mức mỗi ngày','daily',5,480),row(site,'Đặt lại lúc','reset',0,23,1));
+  if(site.limit!=='daily')rows.append(row(site,'Session limit','session',5,240),row(site,'Cooldown','cooldown',5,240));
+  if(site.limit!=='session')rows.append(row(site,'Daily limit','daily',5,480),row(site,'Reset time','reset',0,23,1));
   method.value=site.method;idle.value=String(site.idle);byId('idle-row').hidden=site.method!=='interaction';
 }
 function renderTimer(site: SiteView) {
@@ -127,9 +127,9 @@ function renderTimer(site: SiteView) {
   const seconds = Math.ceil((blocked || site.remaining) / 1000);
   const duration = String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
   byId('timer').textContent = site.granted ? duration : '—';
-  byId('timer-caption').textContent = !site.granted ? 'Chưa cấp quyền truy cập'
-    : blocked ? 'Thời gian đến khi mở lại'
-    : site.active ? 'Đang tính giờ' : 'Đang tạm dừng';
+  byId('timer-caption').textContent = !site.granted ? 'Access not granted'
+    : blocked ? 'Time until unlocked'
+    : site.active ? 'Counting now' : 'Paused';
 }
 
 function render() { renderTabs(); renderPanel(); ensureSelectedVisible(); }
@@ -140,7 +140,7 @@ function openAdd(){
   form.querySelector('label')!.hidden = false;
   input.hidden = false;
   input.value = '';
-  byId('dialog-title').textContent = 'Thêm trang web';
+  byId('dialog-title').textContent = 'Add site';
   (form.querySelector('button[type=submit]') as HTMLElement).hidden=false;
   if (!dialog.open) dialog.showModal();
   input.focus();
@@ -154,7 +154,7 @@ function openAdd(){
 function openList(){
   byId('dialog-error').textContent = '';
   byId('use-current').hidden = true;
-  byId('dialog-title').textContent = 'Tất cả trang web';
+  byId('dialog-title').textContent = 'All sites';
   allSites.hidden = false;
   form.querySelector('label')!.hidden = true;
   input.hidden = true;
@@ -163,31 +163,31 @@ function openList(){
   allSites.replaceChildren();
   for(const site of sites){
     const r=document.createElement('div');r.className='site-list-row';const name=document.createElement('span');name.textContent=site.host;
-    const b = btn(site.pinned ? 'Mở ' + site.host : 'Ghim ' + site.host, site.pinned ? 'Mở' : 'Ghim', () => {
+    const b = btn(site.pinned ? 'Open ' + site.host : 'Pin ' + site.host, site.pinned ? 'Open' : 'Pin', () => {
       if (site.pinned) { dialog.close(); choose(site.host, true); }
       else void write({ type: 'update', host: site.host, patch: { pinned: true } }, site.host,
         () => { dialog.close(); choose(site.host, true); });
     });
-    const remove = btn('Xóa ' + site.host, 'Xóa', () => {
-      if (confirm(`Xóa giới hạn cho ${site.host}?`)) {
+    const remove = btn('Remove ' + site.host, 'Remove', () => {
+      if (confirm(`Remove limit for ${site.host}?`)) {
         void write({ type: 'remove', host: site.host }, selected, openList);
       }
     });
     r.append(name, b, remove);
     allSites.append(r);
   }
-  if(!sites.length)allSites.textContent='Chưa có trang nào.';
-  allSites.append(btn('Thêm trang web','+ Thêm trang',openAdd));
+  if(!sites.length)allSites.textContent='No sites yet.';
+  allSites.append(btn('Add site','+ Add site',openAdd));
   if(!dialog.open)dialog.showModal();
 }
 async function enableAndAdd(host: string) {
   if (writing) return;
   writing = true;
   try {
-    if (!await grant(host)) { showError('Quyền đã bị từ chối. Bạn có thể thử lại.'); return; }
+    if (!await grant(host)) { showError('Permission was denied. You can try again.'); return; }
   } catch (error) {
     console.warn('Site access request failed', error);
-    showError('Không thể xin quyền. Hãy mở lại popup và thử lại.');
+    showError('Could not request permission. Reopen the popup and try again.');
     return;
   } finally {
     writing = false;
@@ -198,7 +198,7 @@ async function enableAndAdd(host: string) {
 form.addEventListener('submit', event => {
   event.preventDefault();
   const host = hostname(input.value);
-  if (!host) { showError('Vui lòng nhập tên miền hợp lệ. Messenger được miễn giới hạn.'); return; }
+  if (!host) { showError('Enter a valid domain. Messenger is exempt.'); return; }
   void enableAndAdd(host);
 });
 byId('enable').addEventListener('click', () => { const site = current(); if (site) void enableAndAdd(site.host); });
@@ -245,7 +245,7 @@ async function refresh() {
       byId('enable').hidden = site.granted;
     }
   } catch (error) {
-    showError(error instanceof Error ? error.message : 'Không thể tải giới hạn.');
+    showError(error instanceof Error ? error.message : 'Could not load limits.');
   }
 }
 void refresh();
@@ -273,17 +273,17 @@ function renderScope(view: ScopeView) {
   if (view.mode !== 'tabs') return;
   const picked = view.current && view.picks.some(tab => tab.id === view.current?.id);
   pickTab.hidden = !view.current;
-  pickTab.textContent = picked ? 'Bỏ tab này' : 'Chọn tab này';
+  pickTab.textContent = picked ? 'Remove tab' : 'Select this tab';
   byId('tab-status').textContent = view.current
-    ? view.current.host + (picked ? ' · Đã chọn' : ' · Chưa chọn')
-    : 'Mở tab thuộc một site đã cấp quyền.';
-  byId('picked-summary').textContent = `${view.picks.length} tab đã chọn`;
+    ? view.current.host + (picked ? ' · Selected' : ' · Not selected')
+    : 'Open a tab on an authorized site.';
+  byId('picked-summary').textContent = `${view.picks.length} selected ${view.picks.length === 1 ? 'tab' : 'tabs'}`;
   const list = byId('picked-list');
   list.replaceChildren(...view.picks.map(({ id, host }, index) => {
     const row = document.createElement('li');
     const title = document.createElement('span');
     title.textContent = host;
-    const remove = btn(`Bỏ tab ${index + 1} · ${host}`, 'Bỏ', () =>
+    const remove = btn(`Remove tab ${index + 1} · ${host}`, 'Remove', () =>
       void refreshScope({ type: 'unpick', id }));
     remove.dataset.pickId = String(id);
     row.append(title, remove);
@@ -307,7 +307,7 @@ async function refreshScope(message: object = { type: 'scope' }) {
   } catch (error) {
     if (scopePending !== revision) return;
     if (scope) renderScope(scope);
-    showError(error instanceof Error ? error.message : 'Không thể cập nhật phạm vi.');
+    showError(error instanceof Error ? error.message : 'Could not update tracking scope.');
   } finally {
     if (mutating) scopeWriting = false;
   }
