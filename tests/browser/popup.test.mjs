@@ -59,8 +59,8 @@ for (const channel of channels) {
         await assertFits();
         await popup.getByRole('tab', { name: 'YouTube' }).press('ArrowLeft');
       }
-      await popup.getByRole('button', { name: 'Cả hai' }).press('Enter');
-      await popup.getByRole('button', { name: 'Cả hai', pressed: true }).waitFor();
+      await popup.getByRole('button', { name: 'Both' }).press('Enter');
+      await popup.getByRole('button', { name: 'Both', pressed: true }).waitFor();
       assert.equal(await popup.locator('#limit-rows .setting-row').count(), 4);
       await popup.locator('#advanced summary').press('Enter');
       assert.equal(await popup.locator('#intent').evaluate(el => el.getBoundingClientRect().width), 15);
@@ -68,10 +68,10 @@ for (const channel of channels) {
       await popup.waitForFunction(() => document.querySelector('#intent').checked);
 
       assert.equal(await worker.evaluate(async () => (await chrome.scripting.getRegisteredContentScripts()).length), 0);
-      await popup.getByRole('button', { name: 'Thêm trang web' }).click();
-      await popup.getByLabel('Tên miền', { exact: true }).fill('not-a-domain');
-      await popup.getByRole('button', { name: 'Thêm', exact: true }).click();
-      assert.match(await popup.locator('#dialog-error').textContent(), /hợp lệ/);
+      await popup.getByRole('button', { name: 'Add site' }).click();
+      await popup.getByLabel('Domain', { exact: true }).fill('not-a-domain');
+      await popup.getByRole('button', { name: 'Add', exact: true }).click();
+      assert.match(await popup.locator('#dialog-error').textContent(), /valid/i);
     } finally {
       await context?.close();
       await rm(root, { recursive: true, force: true });
@@ -202,15 +202,15 @@ for (const channel of channels) {
       assert.equal(await yt.getAttribute('aria-selected'), 'true');
       assert.equal(await popup.locator('#timer').textContent(), '60:00');
       await fb.click();
-      await popup.getByRole('button', { name: 'Giảm Thời gian sử dụng' }).click();
+      await popup.getByRole('button', { name: 'Decrease Session limit' }).click();
       await popup.waitForFunction(() => document.querySelector('#timer')?.textContent === '05:00');
       await popup.locator('#advanced summary').click();
       await popup.locator('#method-select').selectOption('focus');
       await popup.waitForFunction(() => document.querySelector('#idle-row').hidden);
       for (const name of fixtures) {
-        await popup.getByRole('button', { name: 'Thêm trang web' }).click();
-        await popup.getByLabel('Tên miền', { exact: true }).fill(name);
-        await popup.getByRole('button', { name: 'Thêm', exact: true }).click();
+        await popup.getByRole('button', { name: 'Add site' }).click();
+        await popup.getByLabel('Domain', { exact: true }).fill(name);
+        await popup.getByRole('button', { name: 'Add', exact: true }).click();
         await popup.getByRole('tab', { name }).waitFor();
       }
       assert.equal(await popup.getByRole('tab').count(), 15);
@@ -221,7 +221,7 @@ for (const channel of channels) {
       await popup.emulateMedia({ colorScheme: 'dark' });
       await popup.locator('.shell').screenshot({ path: join(screenshots, `${channel}-timefence-narrow.png`) });
       assert.ok(await popup.locator('body').evaluate(el => el.scrollWidth <= innerWidth + 1));
-      assert.ok(await popup.getByRole('button', { name: 'Thêm trang web' }).isVisible());
+      assert.ok(await popup.getByRole('button', { name: 'Add site' }).isVisible());
       assert.deepEqual(popupHttp, []);
       assert.deepEqual(errors, []);
 

@@ -102,7 +102,7 @@ async function scopeView(msg: ScopeMessage) {
   const site = normalized && siteFor(state.sites, normalized);
   const canPick = host && site && granted.has(site.host) && tab.id !== undefined && !tab.pendingUrl;
   if (msg.type === 'scope-mode') {
-    if (msg.mode !== 'sites' && msg.mode !== 'tabs') throw Error('Phạm vi không hợp lệ.');
+    if (msg.mode !== 'sites' && msg.mode !== 'tabs') throw Error('Invalid tracking scope.');
     if (msg.mode !== state.mode) {
       const previous = picks.list();
       state.mode = msg.mode;
@@ -118,12 +118,12 @@ async function scopeView(msg: ScopeMessage) {
     }
   } else if (msg.type === 'pick') {
     if (state.mode !== 'tabs' || !canPick || tab.id !== msg.id) {
-      throw Error('Hãy mở tab thuộc site đã cấp quyền rồi thử lại.');
+      throw Error('Open a tab on an authorized site and try again.');
     }
     await picks.set({ id: msg.id, host, site: site.host });
     await injectTab(msg.id);
   } else if (msg.type === 'unpick') {
-    if (!picks.get(msg.id)) throw Error('Tab này không còn trong danh sách.');
+    if (!picks.get(msg.id)) throw Error('This tab is no longer selected.');
     await picks.remove(msg.id);
     await stopTab(msg.id);
   }
@@ -179,15 +179,15 @@ async function popup(msg: PopupMessage) {
   const now = Date.now();
   if (msg.type !== 'view') {
     const host = hostname(msg.host);
-    if (!host || host !== msg.host) throw Error('Tên miền không hợp lệ.');
+    if (!host || host !== msg.host) throw Error('Invalid domain.');
     const index = state.sites.findIndex(site => site.host === host);
     const site = state.sites[index];
     if (msg.type === 'add') {
-      if (!(await chrome.permissions.contains({ origins: origins(host) }))) throw Error('Chưa cấp quyền.');
+      if (!(await chrome.permissions.contains({ origins: origins(host) }))) throw Error('Access not granted.');
       if (site) site.pinned = true;
       else state.sites.push(newSite(host));
     } else if (!site) {
-      throw Error('Không tìm thấy trang.');
+      throw Error('Site not found.');
     } else if (msg.type === 'update') {
       state.sites[index] = settingsPatch(site, msg.patch);
     } else if (msg.type === 'move') {
@@ -244,7 +244,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     return scopeMessage ? scopeView(msg) : popup(msg);
   }).then(
     value => reply({ value }),
-    error => reply({ error: error instanceof Error ? error.message : 'Không thể cập nhật TimeFence.' }),
+    error => reply({ error: error instanceof Error ? error.message : 'Could not update TimeFence.' }),
   );
   return true;
 });

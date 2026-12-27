@@ -63,7 +63,7 @@
     }
     const parent = document.fullscreenElement;
     (parent && !(parent instanceof HTMLVideoElement) ? parent : document.documentElement).append(warning);
-    warning.textContent = `TimeFence · Còn ${seconds} giây. Hãy lưu bản nháp nếu cần.`;
+    warning.textContent = `TimeFence · ${seconds}s left. Save any drafts if needed.`;
   }
 
   function closeDialog() {
@@ -87,11 +87,11 @@
     dialog.addEventListener('cancel', event => event.preventDefault());
     const heading = document.createElement('h2');
     heading.id = 'tf-heading';
-    heading.textContent = nextMode === 'block' ? 'TimeFence · Đã hết giờ' : 'Bạn vào trang này để làm gì?';
+    heading.textContent = nextMode === 'block' ? 'TimeFence · Time is up' : 'Why are you opening this site?';
     status = document.createElement('p');
     dialog.append(heading, status);
     if (nextMode === 'intent') {
-      for (const label of ['Thông báo', 'Tin AI', 'Đăng bài', 'Công việc', 'Bỏ qua']) {
+      for (const label of ['Notifications', 'AI news', 'Posting', 'Work', 'Skip']) {
         const button = document.createElement('button');
         button.textContent = label;
         button.addEventListener('click', event => {
@@ -109,7 +109,7 @@
       link.href = 'https://www.facebook.com/messages/';
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
-      link.textContent = 'Mở tin nhắn trong tab mới';
+      link.textContent = 'Open Messages in a new tab';
       dialog.append(link);
     }
     shadow.append(style, dialog);
@@ -166,7 +166,7 @@
         if (signal.aborted) return;
         for (const element of document.querySelectorAll('video,audio')) (element as HTMLMediaElement).pause();
         showDialog('block', facebook);
-        if (status) status.textContent = `Dùng lại sau ${Math.floor(left / 60)} phút ${left % 60} giây.`;
+        if (status) status.textContent = `Available again in ${Math.floor(left / 60)}m ${left % 60}s.`;
       } else if (value.intent && !intentReady) {
         showDialog('intent', facebook);
       } else {
