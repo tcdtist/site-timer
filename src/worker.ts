@@ -16,17 +16,33 @@ type PopupMessage = { type: 'view' } | { type: 'add' | 'remove' | 'clear-intents
   { type: 'update'; host: string; patch: Partial<Site> } | { type: 'move'; host: string; target: string };
 
 const storageKey = 'timefence';
+const persistIntervalMs = 5_000;
 const engine = new Engine();
 const picks = new TabScope();
 const intents = new IntentSession();
 const popupPorts = new Map<chrome.runtime.Port, number>();
+const lastBadge = new Map<number, string>();
 let state: State;
 let granted = new Set<string>();
 let queue: Promise<unknown> = Promise.resolve();
 let generation = 0;
+let dirtyUsage = false;
+let lastPersistAt = 0;
 
-function persist() {
-  return chrome.storage.local.set({ [storageKey]: state });
+async function persist() {
+  const wasDirty = dirtyUsage;
+  dirtyUsage = false;
+  lastPersistAt = Date.now();
+  try {
+    await chrome.storage.local.set({ [storageKey]: state });
+  } catch (error) {
+    if (wasDirty) dirtyUsage = true;
+    throw error;
+  }
+}
+
+async function flushUsage() {
+  if (dirtyUsage) await persist();
 }
 
 function enqueue<T>(job: () => Promise<T>) {
@@ -134,16 +150,24 @@ async function applyTabBadge(
     const host = hostFrom(url);
     const site = host ? siteFor(state.sites, host) : undefined;
     if (!site || !status) {
-      await chrome.action.setBadgeText({ tabId, text: '' });
+      if (lastBadge.get(tabId) !== '') {
+        lastBadge.set(tabId, '');
+        await chrome.action.setBadgeText({ tabId, text: '' });
+      }
       return;
     }
     const { text, color } = badgeFor(status, left, Math.max(0, blocked - now), warningMs);
+    const key = `${text}|${color}`;
+    if (lastBadge.get(tabId) === key) return;
+    lastBadge.set(tabId, key);
     await Promise.all([
       chrome.action.setBadgeText({ tabId, text }),
       chrome.action.setBadgeBackgroundColor({ tabId, color }),
       chrome.action.setBadgeTextColor({ tabId, color: '#ffffff' }),
     ]);
-  } catch { /* Tab may have closed between query and badge update. */ }
+  } catch {
+    lastBadge.delete(tabId);
+  }
 }
 
 async function refreshActiveBadge() {
@@ -231,6 +255,16 @@ async function injectTab(id: number) {
   await chrome.scripting.executeScript({ target: { tabId: id }, files: ['content.js'] }).catch(() => undefined);
 }
 
+async function wakeActiveTab(windowId?: number) {
+  const query: chrome.tabs.QueryInfo = windowId !== undefined
+    ? { active: true, windowId }
+    : { active: true, lastFocusedWindow: true };
+  const [tab] = await chrome.tabs.query(query);
+  if (tab?.id !== undefined && eligible(tab.id, tab.url)) {
+    void chrome.tabs.sendMessage(tab.id, { type: 'refresh' }, { frameId: 0 }).catch(() => undefined);
+  }
+}
+
 async function reconcileTab(id: number, inject = true) {
   const tab = await chrome.tabs.get(id).catch(() => undefined);
   if (!tab || !eligible(id, tab.pendingUrl ?? tab.url)) {
@@ -285,7 +319,7 @@ async function scopeView(msg: ScopeMessage) {
   };
 }
 
-const disabled = { enabled: false, blockUntil: 0, warningSeconds: 0, intent: false, intentReady: true, facebook: false };
+const disabled = { enabled: false, blockUntil: 0, warningSeconds: 0, intent: false, intentReady: true, facebook: false, keepAlive: false };
 
 async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: number) {
   const tabId = sender.tab?.id;
@@ -307,9 +341,11 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
 
   // Keep counting when the user opened the TimeFence popup bubble on this window.
   const winActive = win.focused || isPopupOpenForWindow(win.id!);
+  const keepAlive = tab.active && !tab.discarded && winActive && idle !== 'locked';
   const intentReady = intentReadyFor(site);
   let usage = state.usage[site.host];
-  if (tab.active && !tab.discarded && winActive && idle !== 'locked' && ticket === generation) {
+  if (keepAlive && ticket === generation) {
+    const wasActive = engine.active(site.host);
     const before = JSON.stringify(usage);
     usage = engine.sample(site, {
       ...msg, source: `${tabId}:${sender.documentId ?? ''}`, host: site.host,
@@ -319,8 +355,18 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
     }, usage);
     if (before !== JSON.stringify(usage)) {
       state.usage[site.host] = usage;
-      await persist();
+      dirtyUsage = true;
+      const nowActive = engine.active(site.host);
+      const nowBlocked = blockUntil(site, usage, now) > now;
+      if ((!wasActive && nowActive) || (wasActive && !nowActive) || nowBlocked ||
+          now - lastPersistAt >= persistIntervalMs) {
+        await persist();
+      }
+    } else if (dirtyUsage && now - lastPersistAt >= persistIntervalMs) {
+      await flushUsage();
     }
+  } else if (dirtyUsage) {
+    await flushUsage();
   }
 
   usage = reconcile(site, usage && { ...usage }, now);
@@ -344,6 +390,7 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
     warningSeconds: !msg.exempt && !blocked && left <= warningMs ? Math.ceil(left / 1000) : 0,
     intent: site.intent, intentReady: intentReadyFor(site),
     facebook: host === 'facebook.com' || !!host?.endsWith('.facebook.com'),
+    keepAlive,
   };
 }
 
@@ -425,11 +472,18 @@ chrome.runtime.onConnect.addListener(port => {
   port.onMessage.addListener(msg => {
     if (msg && typeof msg.windowId === 'number') {
       popupPorts.set(port, msg.windowId);
+      void enqueue(async () => {
+        await wakeActiveTab(msg.windowId);
+        await refreshActiveBadge();
+      }).catch(() => undefined);
     }
   });
   port.onDisconnect.addListener(() => {
     popupPorts.delete(port);
-    void enqueue(refreshActiveBadge).catch(() => undefined);
+    void enqueue(async () => {
+      await flushUsage();
+      await refreshActiveBadge();
+    }).catch(() => undefined);
   });
 });
 
@@ -473,14 +527,22 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
 
 chrome.tabs.onActivated.addListener(() => {
   invalidate();
-  void enqueue(refreshActiveBadge).catch(() => undefined);
+  void enqueue(async () => {
+    await flushUsage();
+    await wakeActiveTab();
+    await refreshActiveBadge();
+  }).catch(() => undefined);
 });
 function dropTab(id: number) {
   invalidate();
-  void enqueue(async () => {
-    await picks.remove(id);
-    await pruneIntents();
-  }).catch(console.error);
+  lastBadge.delete(id);
+  if (!state || picks.get(id) || intents.list().length || dirtyUsage) {
+    void enqueue(async () => {
+      await flushUsage();
+      await picks.remove(id);
+      await pruneIntents();
+    }).catch(console.error);
+  }
 }
 chrome.tabs.onRemoved.addListener(dropTab);
 chrome.tabs.onReplaced.addListener((_added, removed) => dropTab(removed));
@@ -491,18 +553,29 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
   void enqueue(async () => {
     if (state.mode === 'tabs' && picks.get(id)) await reconcileTab(id, change.status === 'complete');
     if (change.url) await pruneIntents();
-    if (tab.active) await refreshActiveBadge();
+    if (tab.active) {
+      if (change.status === 'loading' || change.url) await flushUsage();
+      await refreshActiveBadge();
+    }
   }).catch(console.error);
 });
 chrome.windows.onFocusChanged.addListener(windowId => {
   // Opening the toolbar popup on macOS shifts OS focus briefly; keep the timer live while the popup is open.
   if (windowId === chrome.windows.WINDOW_ID_NONE && popupPorts.size > 0) return;
   invalidate();
-  void enqueue(refreshActiveBadge).catch(() => undefined);
+  void enqueue(async () => {
+    await flushUsage();
+    if (windowId !== chrome.windows.WINDOW_ID_NONE) await wakeActiveTab(windowId);
+    await refreshActiveBadge();
+  }).catch(() => undefined);
 });
-chrome.idle.onStateChanged.addListener(() => {
+chrome.idle.onStateChanged.addListener(newState => {
   invalidate();
-  void enqueue(refreshActiveBadge).catch(() => undefined);
+  void enqueue(async () => {
+    await flushUsage();
+    if (newState !== 'locked') await wakeActiveTab();
+    await refreshActiveBadge();
+  }).catch(() => undefined);
 });
 function refresh() {
   invalidate();
