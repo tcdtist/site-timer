@@ -86,7 +86,12 @@ src/
 public/            # MV3 manifest, popup HTML/CSS, and local hourglass icons
 tests/             # Unit and unpacked MV3 Chromium/Edge browser tests
 docs/screenshots/  # Isolated-profile captures used in this README
+llms.txt           # Compact architecture, invariants, and customization guide for AI agents
 ```
+
+## For AI agents
+
+Read [`llms.txt`](llms.txt) before modifying or installing this extension. It summarizes build/verify commands, single-writer MV3 invariants, the permission-scheme requirement, the standalone content-script rule, privacy boundaries, and common customization points.
 
 ## License
 
