@@ -568,6 +568,43 @@ for (const channel of channels) {
       }
       assert.equal(reappeared, true, 'intent modal must appear again after closing all Facebook tabs');
 
+      // Opt-in same-day activity log records sanitized title only (no URL paths),
+      // renders inside its dedicated dialog, clears cleanly, and wipes when turned off.
+      await autoPopup.locator('#intent').uncheck();
+      await autoPopup.waitForFunction(() => !document.querySelector('#intent').checked);
+      assert.equal(await autoPopup.locator('#activity-log').isChecked(), false);
+      assert.equal(await autoPopup.locator('#open-activity').isVisible(), false);
+      await autoPopup.locator('#activity-log').check();
+      await autoPopup.waitForFunction(() => document.querySelector('#activity-log').checked);
+      await autoPopup.locator('#open-activity').waitFor({ state: 'visible' });
+
+      const actTab = await context.newPage();
+      await actTab.route('https://www.facebook.com/**', route => route.fulfill({
+        contentType: 'text/html',
+        body: '<title>(2) Sample Log Entry</title><button>LogTick</button>',
+      }));
+      await actTab.goto('https://www.facebook.com/private-secret-slug');
+      await actTab.bringToFront();
+      await actTab.getByRole('button', { name: 'LogTick' }).click();
+      await worker.evaluate(() => new Promise(r => setTimeout(r, 2_200)));
+      const storedAct = await worker.evaluate(async () => (await chrome.storage.local.get('timefence')).timefence);
+      assert.equal(storedAct.activity?.['facebook.com']?.items?.[0]?.title, 'Sample Log Entry');
+      assert.ok(storedAct.activity['facebook.com'].items[0].ms > 0);
+      assert.doesNotMatch(JSON.stringify(storedAct), /private-secret-slug|https:/);
+
+      await autoPopup.bringToFront();
+      await autoPopup.locator('#open-activity').click();
+      await autoPopup.locator('#activity-dialog').waitFor({ state: 'visible' });
+      await autoPopup.getByText('Sample Log Entry').waitFor({ timeout: 5_000 });
+      await autoPopup.locator('#clear-activity').click();
+      await autoPopup.getByText('No activity recorded yet today.').waitFor({ timeout: 5_000 });
+      await autoPopup.locator('#close-activity').click();
+
+      await autoPopup.locator('#activity-log').uncheck();
+      await autoPopup.waitForFunction(() => !document.querySelector('#activity-log').checked);
+      assert.equal(await autoPopup.locator('#open-activity').isVisible(), false);
+
+      await actTab.close();
       await autoPopup.close();
     } finally {
       await context?.close();

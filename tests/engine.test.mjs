@@ -4,6 +4,7 @@ import { Engine, blockUntil, dayStart, reconcile, remaining } from '../dist/engi
 import { newSite, hostname, siteFor } from '../dist/sites.js';
 import { formatBadge, badgeFor } from '../dist/badge.js';
 import { IntentSession } from '../dist/intent-session.js';
+import { maxActivityItems, recordActivity, reconcileActivity, sanitizeTitle } from '../dist/activity-log.js';
 
 const base = new Date(2026, 5, 1, 12).getTime();
 function fixture(host = 'facebook.com', patch = {}) {
@@ -182,4 +183,39 @@ test('partial session resets after a full cooldown break without resetting daily
   assert.equal(f.usage.cooldownUntil, f.time + 1_800_000);
   assert.equal(f.usage.lastActiveAt, undefined);
   assert.equal(blockUntil(f.site, reconcile(f.site, structuredClone(f.usage), f.time + 1_799_999), f.time + 1_799_999), f.usage.cooldownUntil);
+});
+
+test('daily activity log sanitizes titles, merges intervals, caps items, and clears on reset', () => {
+  assert.equal(sanitizeTitle('(3)  Deep Dive  - YouTube', 'youtube.com'), 'Deep Dive');
+  assert.equal(sanitizeTitle('   \n  ', 'youtube.com'), 'youtube.com');
+  assert.ok(sanitizeTitle('a'.repeat(120), 'youtube.com').endsWith('…'));
+
+  const day1 = +new Date(2026, 5, 1, 6);
+  const day2 = +new Date(2026, 5, 2, 6);
+  let log = recordActivity(undefined, day1, '(2) Video A - YouTube', 'youtube.com', 5_000, day1 + 1_000, day1 + 6_000);
+  log = recordActivity(log, day1, 'Video B - YouTube', 'youtube.com', 12_000, day1 + 7_000, day1 + 19_000);
+  log = recordActivity(log, day1, 'Video A - YouTube', 'youtube.com', 3_000, day1 + 20_000, day1 + 23_000);
+  assert.deepEqual(log.items.map(item => ({ title: item.title, ms: item.ms, firstAt: item.firstAt, lastAt: item.lastAt })), [
+    { title: 'Video B', ms: 12_000, firstAt: day1 + 7_000, lastAt: day1 + 19_000 },
+    { title: 'Video A', ms: 8_000, firstAt: day1 + 1_000, lastAt: day1 + 23_000 },
+  ]);
+
+  for (let i = 0; i < maxActivityItems + 5; i++) {
+    log = recordActivity(log, day1, `Extra ${i}`, 'youtube.com', 1_000, day1 + i, day1 + i + 100);
+  }
+  assert.equal(log.items.length, maxActivityItems);
+  assert.deepEqual(reconcileActivity(log, day2), { day: day2, items: [] });
+
+  // Engine.sample emits exact split slices across the 06:00 daily reset boundary.
+  const site = { ...newSite('youtube.com'), limit: 'daily', activityLog: true };
+  const engine = new Engine();
+  const slices = [];
+  const state = { day: dayStart(day2 - 500, 6), daily: 10_000, session: 0, cooldownUntil: 0 };
+  const pulse = { source: 'tab', host: site.host, seq: 1, visible: true, lastInput: 0, playing: true, exempt: false, intentReady: true };
+  engine.sample(site, { ...pulse, at: day2 - 500 }, state, s => slices.push(s));
+  engine.sample(site, { ...pulse, seq: 2, at: day2 + 500 }, state, s => slices.push(s));
+  assert.deepEqual(slices, [
+    { day: day1, ms: 500, startAt: day2 - 500, endAt: day2 },
+    { day: day2, ms: 500, startAt: day2, endAt: day2 + 500 },
+  ]);
 });

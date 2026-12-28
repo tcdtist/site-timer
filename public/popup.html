@@ -98,6 +98,10 @@
               </div>
             </div>
             <label class="intent-row"><input id="intent" type="checkbox"> Ask purpose when opening</label>
+            <div class="activity-toggle-row">
+              <label class="intent-row"><input id="activity-log" type="checkbox"> Record today's activity</label>
+              <button type="button" id="open-activity" class="link-btn" hidden>View log</button>
+            </div>
             <div class="intent-stats" id="intent-stats" hidden>
               <div class="intent-stats-head">
                 <span>Purpose counts</span>
@@ -133,6 +137,18 @@
         <button type="submit" class="primary">Add</button>
       </form>
       <div id="all-sites" hidden></div>
+    </dialog>
+    <dialog id="activity-dialog" class="activity-dialog" aria-labelledby="activity-title">
+      <div class="dialog-header">
+        <h2 id="activity-title">Today's activity</h2>
+        <button type="button" id="close-activity" class="icon-btn" aria-label="Close">×</button>
+      </div>
+      <div class="activity-meta-row">
+        <span id="activity-meta" class="muted"></span>
+        <button type="button" id="clear-activity" class="link-btn">Clear</button>
+      </div>
+      <div id="activity-body"></div>
+      <p class="privacy-hint activity-note">Titles only, stored locally for today. Cleared at reset.</p>
     </dialog>
   </main>
   <script type="module" src="popup.js"></script>
