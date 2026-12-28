@@ -4,8 +4,9 @@ export const maxGap = 2_500;
 export type Usage = { day: number; daily: number; session: number; cooldownUntil: number; lastActiveAt?: number };
 export type Pulse = {
   type: 'pulse'; seq: number; at: number; visible: boolean; lastInput: number;
-  playing: boolean; exempt: boolean; intentReady: boolean;
+  playing: boolean; exempt: boolean; intentReady: boolean; title?: string;
 };
+export type ChargeSlice = { day: number; ms: number; startAt: number; endAt: number };
 type Sample = Pulse & { source: string; host: string };
 
 export function dayStart(now: number, reset: number) {
@@ -77,7 +78,7 @@ export class Engine {
     return this.charging && this.previous?.host === host && this.clock() - this.previous.at <= maxGap;
   }
 
-  sample(site: Site, current: Sample, existing?: Usage): Usage {
+  sample(site: Site, current: Sample, existing?: Usage, onCharge?: (slice: ChargeSlice) => void): Usage {
     const previous = this.previous;
     if (previous?.source === current.source && current.seq <= previous.seq && current.at >= previous.at - maxGap) {
       return reconcile(site, existing, current.at);
@@ -109,6 +110,7 @@ export class Engine {
         continue;
       }
       const take = Math.min(boundary - cursor, remaining(site, usage));
+      if (take > 0) onCharge?.({ day: dayStart(cursor, site.reset), ms: take, startAt: cursor, endAt: cursor + take });
       if (site.limit !== 'daily') {
         usage.session += take;
         if (take > 0) usage.lastActiveAt = cursor + take;

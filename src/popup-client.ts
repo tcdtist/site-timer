@@ -1,4 +1,5 @@
 import { hostname, origins, type IntentCounts, type Site } from './sites.js';
+import type { ActivityEntry } from './activity-log.js';
 import type { SiteStatus } from './badge.js';
 
 export type SiteView = Site & {
@@ -10,6 +11,7 @@ export type SiteView = Site & {
   totalMs: number;
   onCurrentTab: boolean;
   intents: IntentCounts;
+  activity: ActivityEntry[];
 };
 
 export async function request<T = SiteView[]>(message: object): Promise<T> {
