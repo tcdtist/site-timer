@@ -24,6 +24,7 @@ export type Site = {
   method: Method;
   idle: number;
   intent: boolean;
+  activityLog?: boolean;
 };
 
 export const minute = 60_000;
@@ -33,7 +34,7 @@ export function newSite(host: string): Site {
   return {
     host, pinned: true, limit: host === 'youtube.com' ? 'daily' : 'session',
     session: 10, cooldown: 30, daily: 60, reset: 6,
-    method: host === 'youtube.com' ? 'media' : 'interaction', idle: 90, intent: false,
+    method: host === 'youtube.com' ? 'media' : 'interaction', idle: 90, intent: false, activityLog: false,
   };
 }
 
@@ -61,7 +62,7 @@ export function siteFor<T extends { host: string }>(sites: T[], host: string): T
 
 export function settingsPatch(site: Site, patch: Partial<Site>): Site {
   const next = { ...site };
-  for (const key of ['pinned', 'intent'] as const) {
+  for (const key of ['pinned', 'intent', 'activityLog'] as const) {
     if (typeof patch[key] === 'boolean') next[key] = patch[key];
   }
   const limits = ['session', 'daily', 'both'];

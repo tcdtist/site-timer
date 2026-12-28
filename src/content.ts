@@ -9,6 +9,7 @@
   const { signal } = controller;
   let timer: ReturnType<typeof setInterval> | undefined;
   let media = false;
+  let activity = false;
   let seq = 0;
   let lastInput = 0;
   let intentReady = false;
@@ -523,6 +524,19 @@
     if (message.type === 'refresh') schedule();
   }
 
+  function pageTitle() {
+    const yt = /(^|\.)youtube\.com\.?$/i.test(location.hostname);
+    if (yt && /^\/watch(?:\/|$)/i.test(location.pathname)) {
+      const heading = document.querySelector('ytd-watch-metadata h1, #title h1')?.textContent?.trim();
+      if (heading) return heading.slice(0, 120);
+    }
+    if (yt && /^\/shorts\//i.test(location.pathname)) {
+      const heading = document.querySelector('ytd-reel-video-renderer[is-active] h2')?.textContent?.trim();
+      if (heading) return heading.slice(0, 120);
+    }
+    return document.title.slice(0, 120);
+  }
+
   async function pulse() {
     if (signal.aborted || !document.documentElement) return;
     if (busy) { pending = true; return; }
@@ -540,6 +554,7 @@
       const { value } = await chrome.runtime.sendMessage({
         type: 'pulse', seq: ++seq, at, visible, lastInput, exempt, intentReady,
         playing: media && videoAdvancing(at, visible),
+        ...(activity ? { title: pageTitle() } : {}),
       }) ?? {};
       if (signal.aborted) return;
       if (!value) {
@@ -549,6 +564,7 @@
       misses = 0;
       if (!value.enabled) { stop(); return; }
       media = value.media === true;
+      activity = value.activity === true;
       if (epoch === intentEpoch && typeof value.intentReady === 'boolean') intentReady = value.intentReady;
       if (value.keepAlive === false) stopTimer();
       else if (value.keepAlive === true && !timer && document.visibilityState === 'visible') {
@@ -605,6 +621,7 @@
     if (signal.aborted) return;
     if (!value) { stop(); return; }
     media = value.media === true;
+    activity = value.activity === true;
     intentReady = value.intentReady === true;
     for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
       window.addEventListener(event, input, { signal, capture: true, passive: true });

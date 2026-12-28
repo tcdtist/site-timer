@@ -47,14 +47,16 @@ Short visits carry over across tab switches and browser restarts. Facebook `/mes
   - **Counting method**: **When interacting**, **While watching video**, or **While tab is focused**.
   - **Pause after**: idle grace period for interaction mode (30–180 sec).
   - **Ask purpose when opening**: shows a pause-and-reflect prompt with preset chips and an optional custom reason input.
+  - **Record today's activity**: opt-in per-site toggle (off by default) that keeps a same-day table of sanitized page/video titles, time ranges, and durations in a separate **View log** dialog, automatically cleared at the site's daily reset hour.
 - **Reorder & manage**: drag pinned tabs or press `Alt+Left`/`Alt+Right`. **Unpin** hides a tab without removing its limit; open the **All sites** menu to restore or remove limits.
 
 ## Privacy
 
 - Requests host access strictly on a user gesture using explicit `http://*.<host>/*` and `https://*.<host>/*` patterns.
 - Stores settings, counters, cooldown timestamps, and anonymous purpose category counts locally in `chrome.storage.local` (`TRUSTED_CONTEXTS` only).
-- Keeps selected tab IDs in session storage (`chrome.storage.session`).
-- Never stores page titles, URL paths, or typed input — custom reason text is discarded immediately and increments only the `Custom` counter (clearable anytime under **Options**).
+- Keeps selected tab IDs and active-visit intent acknowledgements in session storage (`chrome.storage.session`).
+- Never stores URL paths, query strings, or typed input — custom reason text is discarded immediately and increments only the `Custom` counter (clearable anytime under **Options**).
+- Never stores page titles unless you explicitly enable **Record today's activity** for a site; when enabled, titles are truncated to 80 chars, stored locally for the current day only (max 50 items), clearable anytime, and auto-wiped at the site's reset hour (or when toggled off).
 - Makes zero outbound requests and uses no accounts, analytics, or cloud sync.
 
 ## Verify and package
@@ -75,9 +77,11 @@ The test suite covers deterministic fake-clock boundaries (`599/600s`, `1799/180
 
 ```text
 src/
+  activity-log.ts  # Opt-in same-day title sanitization, merging, capping, and daily pruning
   badge.ts         # 4-character toolbar badge formatting and state colors
   content.ts       # Standalone foreground observer, warning toast, and closed-shadow modals
   engine.ts        # Deterministic interval accounting and local-calendar reset logic
+  intent-session.ts # Session-scoped host acknowledgement for the purpose prompt
   popup-client.ts  # Popup messaging and permission-request helpers
   popup.ts         # macOS-native popup state, live countdown, and tab-scope controls
   sites.ts         # Domain normalization, origin patterns, and purpose bucket types

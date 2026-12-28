@@ -1,5 +1,6 @@
+import { reconcileActivity, recordActivity, type ActivityLog } from './activity-log.js';
 import { badgeFor, type SiteStatus } from './badge.js';
-import { Engine, blockUntil, maxGap, reconcile, remaining, type Pulse, type Usage } from './engine.js';
+import { Engine, blockUntil, dayStart, maxGap, reconcile, remaining, type ChargeSlice, type Pulse, type Usage } from './engine.js';
 import { IntentSession } from './intent-session.js';
 import { hostname, intentBuckets, minute, newSite, origins, settingsPatch, siteFor, warningMs, type IntentBucket, type IntentCounts, type Site } from './sites.js';
 import { domain, TabScope, type TrackingMode } from './tab-scope.js';
@@ -9,10 +10,11 @@ type State = {
   usage: Record<string, Usage>;
   mode?: TrackingMode;
   intents?: Record<string, IntentCounts>;
+  activity?: Record<string, ActivityLog>;
 };
 type ScopeMessage = { type: 'scope' } | { type: 'scope-mode'; mode: TrackingMode } |
   { type: 'pick' | 'unpick'; id: number };
-type PopupMessage = { type: 'view' } | { type: 'add' | 'remove' | 'clear-intents'; host: string } |
+type PopupMessage = { type: 'view' } | { type: 'add' | 'remove' | 'clear-intents' | 'clear-activity'; host: string } |
   { type: 'update'; host: string; patch: Partial<Site> } | { type: 'move'; host: string; target: string };
 
 const storageKey = 'timefence';
@@ -319,7 +321,7 @@ async function scopeView(msg: ScopeMessage) {
   };
 }
 
-const disabled = { enabled: false, blockUntil: 0, warningSeconds: 0, intent: false, intentReady: true, facebook: false, keepAlive: false };
+const disabled = { enabled: false, blockUntil: 0, warningSeconds: 0, intent: false, intentReady: true, facebook: false, keepAlive: false, activity: false };
 
 async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: number) {
   const tabId = sender.tab?.id;
@@ -347,13 +349,31 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
   if (keepAlive && ticket === generation) {
     const wasActive = engine.active(site.host);
     const before = JSON.stringify(usage);
+    const charges: ChargeSlice[] = [];
+    const trackActivity = site.activityLog === true;
     usage = engine.sample(site, {
       ...msg, source: `${tabId}:${sender.documentId ?? ''}`, host: site.host,
       lastInput: Number.isSafeInteger(msg.lastInput) && msg.lastInput <= msg.at ? msg.lastInput : 0,
       visible: msg.visible === true, playing: msg.playing === true,
       exempt: msg.exempt === true, intentReady,
-    }, usage);
-    if (before !== JSON.stringify(usage)) {
+    }, usage, trackActivity ? slice => charges.push(slice) : undefined);
+    let activityChanged = false;
+    if (trackActivity && charges.length) {
+      state.activity ??= {};
+      let log = state.activity[site.host];
+      for (const slice of charges) {
+        log = recordActivity(log, slice.day, msg.title, host ?? site.host, slice.ms, slice.startAt, slice.endAt);
+      }
+      state.activity[site.host] = log;
+      activityChanged = true;
+    } else if (trackActivity && state.activity?.[site.host]) {
+      const today = dayStart(now, site.reset);
+      if (state.activity[site.host].day < today) {
+        delete state.activity[site.host];
+        activityChanged = true;
+      }
+    }
+    if (before !== JSON.stringify(usage) || activityChanged) {
       state.usage[site.host] = usage;
       dirtyUsage = true;
       const nowActive = engine.active(site.host);
@@ -391,6 +411,7 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
     intent: site.intent, intentReady: intentReadyFor(site),
     facebook: host === 'facebook.com' || !!host?.endsWith('.facebook.com'),
     keepAlive,
+    activity: site.activityLog === true,
   };
 }
 
@@ -410,6 +431,7 @@ async function popup(msg: PopupMessage) {
     } else if (msg.type === 'update') {
       state.sites[index] = settingsPatch(site, msg.patch);
       if (!state.sites[index].intent) await intents.remove(host);
+      if (!state.sites[index].activityLog && state.activity) delete state.activity[host];
     } else if (msg.type === 'move') {
       const target = state.sites.findIndex(item => item.host === msg.target);
       if (target >= 0) {
@@ -425,13 +447,16 @@ async function popup(msg: PopupMessage) {
       // Required or policy-locked permissions cannot be revoked, but removing the limit must still persist.
       await chrome.permissions.remove({ origins: origins(host) }).catch(() => false);
       if (state.intents) delete state.intents[host];
+      if (state.activity) delete state.activity[host];
       await intents.remove(host);
     } else if (msg.type === 'clear-intents') {
       if (state.intents) delete state.intents[host];
+    } else if (msg.type === 'clear-activity') {
+      if (state.activity) delete state.activity[host];
     }
     await persist();
     if (msg.type === 'add' || msg.type === 'remove') await syncScripts(true);
-    else if (msg.type !== 'clear-intents') await refreshActiveBadge();
+    else if (msg.type !== 'clear-intents' && msg.type !== 'clear-activity') await refreshActiveBadge();
   }
   const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   const [win, idle] = await Promise.all([
@@ -442,6 +467,7 @@ async function popup(msg: PopupMessage) {
   const views = state.sites.map(site => {
     const usage = reconcile(site, state.usage[site.host] && { ...state.usage[site.host] }, now);
     const info = classifySite(site, usage, now, activeTab, winActive, idle);
+    const todayLog = reconcileActivity(state.activity?.[site.host], dayStart(now, site.reset));
     return {
       ...site,
       granted: granted.has(site.host),
@@ -452,6 +478,7 @@ async function popup(msg: PopupMessage) {
       totalMs: info.totalMs,
       onCurrentTab: info.onCurrentTab,
       intents: state.intents?.[site.host] ?? {},
+      activity: todayLog.items,
     };
   });
   const activeView = views.find(v => v.onCurrentTab);
@@ -493,14 +520,14 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (pageMessage ? sender.frameId !== 0 || sender.tab?.id === undefined
     : sender.url !== chrome.runtime.getURL('popup.html')) return;
   const scopeMessage = ['scope', 'scope-mode', 'pick', 'unpick'].includes(msg.type);
-  if (!pageMessage && !scopeMessage && !['view', 'add', 'update', 'move', 'remove', 'clear-intents'].includes(msg.type)) return;
-  if (!pageMessage && msg.type !== 'view' && msg.type !== 'scope' && msg.type !== 'clear-intents') invalidate();
+  if (!pageMessage && !scopeMessage && !['view', 'add', 'update', 'move', 'remove', 'clear-intents', 'clear-activity'].includes(msg.type)) return;
+  if (!pageMessage && msg.type !== 'view' && msg.type !== 'scope' && msg.type !== 'clear-intents' && msg.type !== 'clear-activity') invalidate();
 
   const ticket = generation;
   enqueue(async () => {
     if (msg.type === 'observe') {
       const site = eligible(sender.tab!.id!, sender.url);
-      return site ? { media: site.method === 'media', intentReady: intentReadyFor(site) } : false;
+      return site ? { media: site.method === 'media', intentReady: intentReadyFor(site), activity: site.activityLog === true } : false;
     }
     if (msg.type === 'intent-log') {
       const site = eligible(sender.tab!.id!, sender.url);

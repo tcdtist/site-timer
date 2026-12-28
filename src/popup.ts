@@ -34,6 +34,7 @@ const labelFor = (host: string) => host === 'facebook.com' ? 'Facebook' : host =
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const tabs = byId<HTMLDivElement>('site-tabs');
 const dialog = byId<HTMLDialogElement>('site-dialog');
+const activityDialog = byId<HTMLDialogElement>('activity-dialog');
 const form = byId<HTMLFormElement>('site-form');
 const allSites = byId<HTMLDivElement>('all-sites');
 const input = byId<HTMLInputElement>('domain-input');
@@ -269,6 +270,78 @@ function renderIntentStats(site: SiteView) {
   }));
 }
 
+function formatDuration(ms: number) {
+  const totalSec = Math.max(0, Math.round(ms / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hrs > 0) return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatClock(at: number) {
+  const d = new Date(at);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function renderActivityDialog(site: SiteView) {
+  const items = site.activity ?? [];
+  const totalMs = items.reduce((sum, item) => sum + item.ms, 0);
+  const reset = String(site.reset).padStart(2, '0') + ':00';
+  byId('activity-meta').textContent = `${site.host} · ${formatDuration(totalMs)} · resets ${reset}`;
+  byId<HTMLButtonElement>('clear-activity').disabled = items.length === 0;
+  const body = byId('activity-body');
+  if (!items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'activity-empty';
+    empty.textContent = 'No activity recorded yet today.';
+    body.replaceChildren(empty);
+    return;
+  }
+  const wrap = document.createElement('div');
+  wrap.className = 'activity-table-wrap';
+  const table = document.createElement('table');
+  table.className = 'activity-table';
+  const thead = document.createElement('thead');
+  const hr = document.createElement('tr');
+  for (const label of ['Title', 'Time', 'Duration']) {
+    const th = document.createElement('th');
+    th.textContent = label;
+    hr.append(th);
+  }
+  thead.append(hr);
+  const tbody = document.createElement('tbody');
+  for (const item of items) {
+    const tr = document.createElement('tr');
+    const titleTd = document.createElement('td');
+    titleTd.className = 'act-title';
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'activity-title-clamp';
+    titleSpan.textContent = item.title;
+    titleSpan.title = item.title;
+    titleTd.append(titleSpan);
+    const timeTd = document.createElement('td');
+    timeTd.className = 'act-time';
+    const start = formatClock(item.firstAt);
+    const end = formatClock(item.lastAt);
+    timeTd.textContent = start === end ? start : `${start}–${end}`;
+    const durTd = document.createElement('td');
+    durTd.textContent = formatDuration(item.ms);
+    tr.append(titleTd, timeTd, durTd);
+    tbody.append(tr);
+  }
+  table.append(thead, tbody);
+  wrap.append(table);
+  body.replaceChildren(wrap);
+}
+
+function renderActivityControl(site: SiteView) {
+  const enabled = site.activityLog === true;
+  byId<HTMLInputElement>('activity-log').checked = enabled;
+  byId('open-activity').hidden = !enabled && !(site.activity?.length);
+  if (activityDialog.open) renderActivityDialog(site);
+}
+
 function renderPanel() {
   const site = current();
   const panel = byId('panel');
@@ -282,6 +355,7 @@ function renderPanel() {
   renderTimer(site);
   byId<HTMLInputElement>('intent').checked = site.intent;
   renderIntentStats(site);
+  renderActivityControl(site);
   document.querySelectorAll<HTMLButtonElement>('[data-limit]').forEach(b =>
     b.setAttribute('aria-pressed', String(b.dataset.limit === site.limit)));
   const rows = byId('limit-rows');
@@ -392,6 +466,21 @@ byId('clear-intents').addEventListener('click', () => {
   const site = current();
   if (site) void write({ type: 'clear-intents', host: site.host }, site.host);
 });
+byId<HTMLInputElement>('activity-log').addEventListener('change', event => {
+  const site = current();
+  if (site) void update(site, { activityLog: (event.target as HTMLInputElement).checked });
+});
+byId('open-activity').addEventListener('click', () => {
+  const site = current();
+  if (!site) return;
+  renderActivityDialog(site);
+  if (!activityDialog.open) activityDialog.showModal();
+});
+byId('close-activity').addEventListener('click', () => activityDialog.close());
+byId('clear-activity').addEventListener('click', () => {
+  const site = current();
+  if (site) void write({ type: 'clear-activity', host: site.host }, site.host);
+});
 tabs.addEventListener('keydown', event => {
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
   const pinned = sites.filter(s => s.pinned);
@@ -419,6 +508,7 @@ async function refresh() {
     else {
       renderTimer(site);
       renderIntentStats(site);
+      renderActivityControl(site);
     }
   } catch (error) {
     showError(error instanceof Error ? error.message : 'Could not load limits.');
