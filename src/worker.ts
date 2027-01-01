@@ -1,6 +1,20 @@
 import { reconcileActivity, recordActivity, type ActivityLog } from './activity-log.js';
 import { badgeFor, type SiteStatus } from './badge.js';
-import { Engine, blockDecision, blockUntil, dayStart, maxGap, reconcile, remaining, type ChargeSlice, type Pulse, type Usage, type VisitEvent } from './engine.js';
+import { Engine, blockDecision, dayStart, effectiveSite, maxGap, reconcile, remaining, type ChargeSlice, type Pulse, type Usage, type VisitEvent } from './engine.js';
+import {
+  chargeGroup,
+  endGroupVisit,
+  groupBlockDecision,
+  groupEffectiveLimits,
+  groupRemainingMs,
+  groupsForHost,
+  reconcileGroup,
+  recordGroupVisit,
+  removeHostFromGroups,
+  sanitizeGroup,
+  type GroupUsage,
+  type SiteGroup,
+} from './groups.js';
 import {
   recordActiveMs,
   recordBlockedHit,
@@ -11,6 +25,7 @@ import {
   type SiteHistory,
 } from './history.js';
 import { IntentSession } from './intent-session.js';
+import { sanitizeSchedule, type ScheduleRule } from './schedule.js';
 import { hostname, intentBuckets, minute, newSite, origins, settingsPatch, siteFor, warningMs, type BlockDecision, type BlockReason, type IntentBucket, type IntentCounts, type Site } from './sites.js';
 import { domain, TabScope, type TrackingMode } from './tab-scope.js';
 
@@ -21,10 +36,17 @@ type State = {
   intents?: Record<string, IntentCounts>;
   activity?: Record<string, ActivityLog>;
   history?: Record<string, SiteHistory>;
+  groups?: SiteGroup[];
+  groupUsage?: Record<string, GroupUsage>;
 };
 type ScopeMessage = { type: 'scope' } | { type: 'scope-mode'; mode: TrackingMode } |
   { type: 'pick' | 'unpick'; id: number };
-type ReportMessage = { type: 'report' } | { type: 'clear-history'; host?: string };
+type ReportMessage =
+  | { type: 'report' }
+  | { type: 'clear-history'; host?: string }
+  | { type: 'group-save'; group: SiteGroup }
+  | { type: 'group-delete'; id: string }
+  | { type: 'schedule-save'; host: string; schedule?: ScheduleRule };
 type PopupMessage = { type: 'view' } | { type: 'add' | 'remove' | 'clear-intents' | 'clear-activity'; host: string } |
   { type: 'update'; host: string; patch: Partial<Site> } | { type: 'move'; host: string; target: string };
 
@@ -120,12 +142,65 @@ function statusForBlock(reason?: BlockReason): SiteStatus {
   return 'blocked';
 }
 
-function budgetTotalMs(site: Site, usage: Usage, decision: BlockDecision | undefined, now: number) {
+const combinedRank: Record<BlockReason, number> = { daily: 4, group: 3, visit: 2, schedule: 2, cooldown: 1 };
+
+function pickDecision(decisions: Array<BlockDecision | undefined>): BlockDecision | undefined {
+  let best: BlockDecision | undefined;
+  for (const item of decisions) {
+    if (!item) continue;
+    if (!best || item.until > best.until ||
+        (item.until === best.until && combinedRank[item.reason] > combinedRank[best.reason])) {
+      best = item;
+    }
+  }
+  return best;
+}
+
+function combinedStateFor(site: Site, usage: Usage, now: number): {
+  decision?: BlockDecision;
+  left: number;
+  pool?: { name: string; remainingMs: number; dailyMs: number };
+  matchingGroups: SiteGroup[];
+  groupLeftMs: number;
+} {
+  const matchingGroups = groupsForHost(state.groups, site.host);
+  const decisions: Array<BlockDecision | undefined> = [blockDecision(site, usage, now)];
+  let groupLeftMs = Infinity;
+  let pool: { name: string; remainingMs: number; dailyMs: number } | undefined;
+
+  for (const group of matchingGroups) {
+    const gu = reconcileGroup(group, state.groupUsage?.[group.id], now, site.cooldown);
+    decisions.push(groupBlockDecision(group, gu, now));
+    const rem = groupRemainingMs(group, gu, now);
+    if (rem < groupLeftMs) groupLeftMs = rem;
+    const { dailyMinutes } = groupEffectiveLimits(group, dayStart(now, group.reset));
+    if (dailyMinutes > 0) {
+      const dailyMs = dailyMinutes * minute;
+      if (!pool || rem < pool.remainingMs) {
+        pool = { name: group.name, remainingMs: rem, dailyMs };
+      }
+    }
+  }
+
+  const decision = pickDecision(decisions);
+  const left = Math.max(0, Math.min(remaining(site, usage, now), groupLeftMs));
+  return { decision: decision && decision.until > now ? decision : undefined, left, pool, matchingGroups, groupLeftMs };
+}
+
+function budgetTotalMs(
+  site: Site,
+  usage: Usage,
+  decision: BlockDecision | undefined,
+  pool: { name: string; remainingMs: number; dailyMs: number } | undefined,
+  now: number,
+) {
   if (decision) {
     if (decision.reason === 'cooldown') return site.cooldown * minute;
     if (decision.reason === 'daily') return site.daily * minute;
+    if (decision.reason === 'group' && pool) return pool.dailyMs;
     return Math.max(1, decision.until - dayStart(now, site.reset));
   }
+  if (pool && pool.remainingMs < remaining(site, usage, now)) return pool.dailyMs;
   if (site.limit === 'session') return site.session * minute;
   if (site.limit === 'daily') return site.daily * minute;
   const sessionLeft = site.session * minute - usage.session;
@@ -144,18 +219,21 @@ function classifySite(
   status: SiteStatus;
   blocked: number;
   blockReason?: BlockReason;
+  opensLabel?: string;
   left: number;
   totalMs: number;
+  pool?: { name: string; remainingMs: number; dailyMs: number };
   onCurrentTab: boolean;
 } {
   const activeHost = hostFrom(activeTab?.url);
   const activeSite = activeHost ? siteFor(state.sites, activeHost) : undefined;
   const onCurrentTab = activeSite?.host === site.host;
   const exempt = onCurrentTab && isExemptUrl(activeTab?.url);
-  const decision = blockDecision(site, usage, now);
+  const combined = combinedStateFor(site, usage, now);
+  const decision = combined.decision;
   const blocked = decision?.until ?? 0;
-  const left = remaining(site, usage);
-  const totalMs = budgetTotalMs(site, usage, decision, now);
+  const left = combined.left;
+  const totalMs = budgetTotalMs(site, usage, decision, combined.pool, now);
 
   let status: SiteStatus;
   if (!granted.has(site.host)) {
@@ -180,7 +258,16 @@ function classifySite(
   } else {
     status = 'counting';
   }
-  return { status, blocked, blockReason: decision && blocked > now ? decision.reason : undefined, left, totalMs, onCurrentTab };
+  return {
+    status,
+    blocked,
+    blockReason: decision?.reason,
+    opensLabel: decision?.opensLabel,
+    left,
+    totalMs,
+    pool: combined.pool,
+    onCurrentTab,
+  };
 }
 
 async function applyTabBadge(
@@ -366,7 +453,7 @@ async function scopeView(msg: ScopeMessage) {
 }
 
 const disabled = {
-  enabled: false, blockUntil: 0, blockReason: undefined, warningSeconds: 0,
+  enabled: false, blockUntil: 0, blockReason: undefined, opensLabel: undefined, warningSeconds: 0,
   intent: false, intentReady: true, facebook: false, keepAlive: false, activity: false,
   visits: 0, maxVisits: 0, visitActive: false,
 };
@@ -396,9 +483,11 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
   const source = `${tabId}:${sender.documentId ?? ''}`;
   let usage = state.usage[site.host];
   let historyChanged = false;
+  let groupChanged = false;
   let visitCommitted = false;
   let wasActive = false;
   let nowActive = false;
+  const matchingGroups = groupsForHost(state.groups, site.host);
   if (keepAlive && ticket === generation) {
     wasActive = engine.active(site.host);
     const beforeVisits = usage?.visits ?? 0;
@@ -407,23 +496,65 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
     const visitEvents: VisitEvent[] = [];
     const trackActivity = site.activityLog === true;
     const today = dayStart(now, site.reset);
-    usage = engine.sample(site, {
-      ...msg, source, host: site.host,
-      lastInput: Number.isSafeInteger(msg.lastInput) && msg.lastInput <= msg.at ? msg.lastInput : 0,
-      visible: msg.visible === true, playing: msg.playing === true,
-      exempt: msg.exempt === true, intentReady,
-    }, usage, slice => charges.push(slice), event => visitEvents.push(event));
-    if (charges.length || visitEvents.length) {
-      state.history ??= {};
-      let hist = state.history[site.host];
-      for (const slice of charges) {
-        hist = recordActiveMs(hist, slice.day, slice.ms, today);
+    let maxChargeMs = Infinity;
+    let groupBlockedBefore = false;
+    for (const group of matchingGroups) {
+      const gu = reconcileGroup(group, state.groupUsage?.[group.id], now, site.cooldown);
+      const gb = groupBlockDecision(group, gu, now);
+      if (gb && gb.until > now) groupBlockedBefore = true;
+      const rem = groupRemainingMs(group, gu, now);
+      if (rem < maxChargeMs) maxChargeMs = rem;
+    }
+    if (groupBlockedBefore) maxChargeMs = 0;
+    let endedCooldown = false;
+    usage = engine.sample(
+      site,
+      {
+        ...msg, source, host: site.host,
+        lastInput: Number.isSafeInteger(msg.lastInput) && msg.lastInput <= msg.at ? msg.lastInput : 0,
+        visible: msg.visible === true, playing: msg.playing === true,
+        exempt: msg.exempt === true, intentReady,
+      },
+      usage,
+      slice => charges.push(slice),
+      event => visitEvents.push(event),
+      {
+        maxChargeMs,
+        extraSchedules: matchingGroups.map(g => g.schedule),
+        onCooldown: () => { endedCooldown = true; },
+      },
+    );
+    if (charges.length || visitEvents.length || endedCooldown) {
+      if (charges.length || visitEvents.length) {
+        state.history ??= {};
+        let hist = state.history[site.host];
+        for (const slice of charges) {
+          hist = recordActiveMs(hist, slice.day, slice.ms, today);
+        }
+        for (const event of visitEvents) {
+          hist = recordVisit(hist, event.day, event.at, today);
+        }
+        state.history[site.host] = hist;
+        historyChanged = true;
       }
-      for (const event of visitEvents) {
-        hist = recordVisit(hist, event.day, event.at, today);
+      if (matchingGroups.length) {
+        state.groupUsage ??= {};
+        for (const group of matchingGroups) {
+          let gu = reconcileGroup(group, state.groupUsage[group.id], now, site.cooldown);
+          for (const slice of charges) {
+            gu = chargeGroup(group, gu, slice.ms, slice.endAt, site.cooldown);
+          }
+          for (const event of visitEvents) {
+            gu = recordGroupVisit(group, gu, event.at, site.cooldown);
+          }
+          if (endedCooldown) {
+            const ended = endGroupVisit(gu);
+            if (ended) gu = ended;
+          }
+          state.groupUsage[group.id] = gu;
+        }
+        groupChanged = true;
       }
-      state.history[site.host] = hist;
-      historyChanged = true;
     }
     let activityChanged = false;
     if (trackActivity && charges.length) {
@@ -442,7 +573,7 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
     }
     nowActive = engine.active(site.host);
     visitCommitted = (usage.visits ?? 0) !== beforeVisits || visitEvents.length > 0;
-    if (before !== JSON.stringify(usage) || activityChanged || historyChanged) {
+    if (before !== JSON.stringify(usage) || activityChanged || historyChanged || groupChanged) {
       state.usage[site.host] = usage;
       dirtyUsage = true;
     }
@@ -451,18 +582,20 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
   }
 
   usage = reconcile(site, usage && { ...usage }, now);
-  const decision = blockDecision(site, usage, now);
+  const combined = combinedStateFor(site, usage, now);
+  const decision = combined.decision;
   const siteBlocked = decision?.until ?? 0;
   if (siteBlocked > now) await intents.remove(site.host);
   const blocked = msg.exempt ? 0 : siteBlocked;
   const blockReason = blocked > now ? decision?.reason : undefined;
+  const opensLabel = blocked > now ? decision?.opensLabel : undefined;
   let blockedHitCommitted = false;
   if (tab.active && winActive) {
     const today = dayStart(now, site.reset);
     const episodeKey = blocked > now
       ? (blockReason === 'cooldown'
         ? `${site.host}|cooldown|${blocked}`
-        : `${site.host}|${blockReason ?? 'blocked'}|${today}`)
+        : `${site.host}|${blockReason ?? 'blocked'}|${blockReason === 'schedule' ? blocked : today}`)
       : undefined;
     const hit = shouldCountBlockedHit(blockedEpisodes, source, episodeKey);
     if (hit.count) {
@@ -481,7 +614,8 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
       await persist();
     }
   }
-  const left = remaining(site, usage);
+  const left = combined.left;
+  const activeSite = effectiveSite(site, now);
   if (tab.active) {
     const status: SiteStatus = msg.exempt ? 'exempt'
       : blocked > now ? statusForBlock(blockReason)
@@ -494,14 +628,14 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
     await applyTabBadge(tabId, tab.url, status, left, blocked, now);
   }
   return {
-    enabled: true, media: site.method === 'media', blockUntil: blocked, blockReason,
+    enabled: true, media: site.method === 'media', blockUntil: blocked, blockReason, opensLabel,
     warningSeconds: !msg.exempt && !blocked && left <= warningMs ? Math.ceil(left / 1000) : 0,
     intent: site.intent, intentReady: intentReadyFor(site),
     facebook: host === 'facebook.com' || !!host?.endsWith('.facebook.com'),
     keepAlive,
     activity: site.activityLog === true,
     visits: usage.visits ?? 0,
-    maxVisits: site.maxVisits ?? 0,
+    maxVisits: activeSite.maxVisits ?? 0,
     visitActive: usage.visitActive === true,
   };
 }
@@ -540,6 +674,9 @@ async function popup(msg: PopupMessage) {
       if (state.intents) delete state.intents[host];
       if (state.activity) delete state.activity[host];
       if (state.history) delete state.history[host];
+      const cleanedGroups = removeHostFromGroups(state.groups, state.groupUsage, host);
+      state.groups = cleanedGroups.groups;
+      state.groupUsage = cleanedGroups.groupUsage;
       let droppedEpisode = false;
       for (const [source, key] of Object.entries(blockedEpisodes)) {
         if (key.startsWith(`${host}|`)) {
@@ -568,15 +705,19 @@ async function popup(msg: PopupMessage) {
     const usage = reconcile(site, state.usage[site.host] && { ...state.usage[site.host] }, now);
     const info = classifySite(site, usage, now, activeTab, winActive, idle);
     const todayLog = reconcileActivity(state.activity?.[site.host], dayStart(now, site.reset));
+    const activeSite = effectiveSite(site, now);
     return {
       ...site,
       maxVisits: site.maxVisits ?? 0,
+      effectiveMaxVisits: activeSite.maxVisits ?? 0,
       visits: usage.visits ?? 0,
       visitActive: usage.visitActive === true,
       granted: granted.has(site.host),
       remaining: info.left,
       blockUntil: info.blocked,
       blockReason: info.blockReason,
+      opensLabel: info.opensLabel,
+      pool: info.pool,
       active: info.status === 'counting',
       status: info.status,
       totalMs: info.totalMs,
@@ -629,9 +770,53 @@ async function reportView(msg: ReportMessage) {
       state.history = {};
     }
     await persist();
+  } else if (msg.type === 'group-save') {
+    const allowed = new Set(state.sites.map(s => s.host));
+    const clean = sanitizeGroup(msg.group, allowed);
+    if (!clean) throw Error('Enter a group name and select at least one tracked site.');
+    state.groups ??= [];
+    const index = state.groups.findIndex(g => g.id === clean.id);
+    if (index >= 0) state.groups[index] = clean;
+    else state.groups.push(clean);
+    invalidate();
+    await persist();
+    await refreshActiveBadge();
+  } else if (msg.type === 'group-delete') {
+    if (typeof msg.id !== 'string' || !msg.id) throw Error('Invalid group.');
+    state.groups = (state.groups ?? []).filter(g => g.id !== msg.id);
+    if (state.groupUsage) delete state.groupUsage[msg.id];
+    invalidate();
+    await persist();
+    await refreshActiveBadge();
+  } else if (msg.type === 'schedule-save') {
+    const host = hostname(msg.host);
+    if (!host || host !== msg.host) throw Error('Invalid domain.');
+    const index = state.sites.findIndex(s => s.host === host);
+    if (index < 0) throw Error('Site not found.');
+    const clean = sanitizeSchedule(msg.schedule, 50);
+    const nextSite = { ...state.sites[index] };
+    if (clean) nextSite.schedule = clean;
+    else delete nextSite.schedule;
+    state.sites[index] = nextSite;
+    invalidate();
+    await persist();
+    await refreshActiveBadge();
   }
   const resetDays: Record<string, number> = {};
   for (const site of state.sites) resetDays[site.host] = dayStart(now, site.reset);
+  const groups = (state.groups ?? []).map(group => {
+    const gu = reconcileGroup(group, state.groupUsage?.[group.id], now);
+    const { dailyMinutes, maxVisits } = groupEffectiveLimits(group, dayStart(now, group.reset));
+    const rem = groupRemainingMs(group, gu, now);
+    return {
+      ...group,
+      effectiveDailyMinutes: dailyMinutes,
+      effectiveMaxVisits: maxVisits,
+      todayActiveMs: gu.activeMs,
+      todayVisits: gu.visits ?? 0,
+      remainingMs: Number.isFinite(rem) ? rem : null,
+    };
+  });
   return {
     now,
     sites: state.sites.map(site => ({
@@ -640,7 +825,9 @@ async function reportView(msg: ReportMessage) {
       daily: site.daily,
       maxVisits: site.maxVisits ?? 0,
       pinned: site.pinned,
+      schedule: site.schedule,
     })),
+    groups,
     history: sanitizeHistoryMap(state.history, resetDays),
   };
 }
@@ -648,7 +835,7 @@ async function reportView(msg: ReportMessage) {
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg || sender.id !== chrome.runtime.id) return;
   const pageMessage = msg.type === 'pulse' || msg.type === 'observe' || msg.type === 'intent-log';
-  const reportMessage = msg.type === 'report' || msg.type === 'clear-history';
+  const reportMessage = ['report', 'clear-history', 'group-save', 'group-delete', 'schedule-save'].includes(msg.type);
   const popupUrl = chrome.runtime.getURL('popup.html');
   const reportUrl = chrome.runtime.getURL('report.html');
   if (pageMessage) {

@@ -18,7 +18,11 @@ Local website time limits for Chrome and Edge. Manifest V3, pure TypeScript, zer
 
 | Habit report (light, 7 days) | Habit report (dark, 30 days) |
 | --- | --- |
-| ![TimeFence habit report dashboard in light mode showing 7-day activity, peak hours, purpose breakdown, and site comparison](docs/screenshots/report-light.png) | ![TimeFence habit report dashboard in dark mode showing 30-day activity, peak hours, purpose breakdown, and site comparison](docs/screenshots/report-dark.png) |
+| ![TimeFence habit report dashboard in light mode showing 7-day activity, peak hours, purpose breakdown, weekday vs weekend split, site comparison, groups, and schedules](docs/screenshots/report-light.png) | ![TimeFence habit report dashboard in dark mode showing 30-day activity, peak hours, purpose breakdown, weekday vs weekend split, site comparison, groups, and schedules](docs/screenshots/report-dark.png) |
+
+| Popup with shared group pool chip |
+| --- |
+| ![TimeFence popup showing YouTube with compact shared group Pool chip](docs/screenshots/popup-pool-light.png) |
 
 *All screenshots were captured from the built unpacked extension in an isolated Microsoft Edge profile.*
 
@@ -59,7 +63,9 @@ Visits are separated by leaving for at least the site's cooldown duration (or fi
   - **Pause after**: idle grace period for interaction mode (30–180 sec).
   - **Ask purpose when opening**: shows a pause-and-reflect prompt with a live visit nudge (`Visit X of Y today`), preset chips, and an optional custom reason input.
   - **Record today's activity**: opt-in per-site toggle (off by default) that keeps a same-day table of sanitized page/video titles, time ranges, and durations in a separate **View log** dialog, automatically cleared at the site's daily reset hour.
-- **Report dashboard (`Report ↗`)**: opens a standalone local `report.html` page with **7 days** / **30 days** filters, site comparison table, daily minutes/visits bars, `00h–23h` peak-hour strip, daily purpose counts, **Clear history** (preserves active cooldowns), and numeric-only **Export JSON** / **Export CSV** downloads (365-day rolling retention, zero URLs/paths/titles).
+- **Report dashboard (`Report ↗`)**: opens a standalone local `report.html` page with **7 days** / **30 days** filters, **Weekday vs weekend** breakdown, site comparison table, daily minutes/visits bars, `00h–23h` peak-hour strip, daily purpose counts, **Shared site groups**, **Schedules & day overrides**, **Clear history** (preserves active cooldowns), and numeric-only **Export JSON** / **Export CSV** downloads (365-day rolling retention, zero URLs/paths/titles).
+- **Shared site groups**: pool daily minutes and/or visit caps across sites (e.g., `Social & Video` at `60 min/day` across Facebook, YouTube, and X). Active foreground time deducts atomically from both the site and matching groups; the popup displays a compact `Pool: Xm left` chip, and removing a site cleans up group membership automatically.
+- **Schedules & day overrides** (off by default): configure weekday (Mon–Fri) vs weekend (Sat–Sun) daily/visit overrides resolved by the site or group's local reset day, plus same-day allowed local time windows (`HH:MM-HH:MM`, comma-separated; e.g., `12:00-13:30, 19:30-21:30`). Outside allowed windows, TimeFence blocks with `Opens at HH:MM`, never consumes visits, keeps active cooldowns intact, and leaves `/messages` and `messenger.com` exempt.
 - **Reorder & manage**: drag pinned tabs or press `Alt+Left`/`Alt+Right`. **Unpin** hides a tab without removing its limit or history; open the **All sites** menu to restore or remove limits (removing deletes that site's history).
 
 ## Privacy
@@ -83,7 +89,7 @@ npm run test:browser
 
 On macOS, include installed Edge and Chromium channels with `BROWSER_CHANNELS=chromium,msedge npm run test:browser`.
 
-The test suite covers deterministic fake-clock boundaries (`599/600s`, `1799/1800s`, `10s` visit grace, cooldown-separated visits, final-visit completion, `maxVisits` bounds, `06:00` local reset, DST transitions, duplicate/lost pulses, `365`-day retention, blocked-episode dedup, and sanitized numeric exports), unmodified permission-free startup, selected-tab observer isolation, active-tab badge updates, closed-shadow purpose-prompt visit nudge and privacy, draft preservation on cooldown and visit-cap blocks, `/messages` exemption, and `report.html` filtering/download/clear-history flows.
+The test suite covers deterministic fake-clock boundaries (`599/600s`, `1799/1800s`, `10s` visit grace, cooldown-separated visits, final-visit completion, `maxVisits` bounds, `06:00` local reset, DST transitions, duplicate/lost pulses, `365`-day retention, blocked-episode dedup, sanitized numeric exports, shared group pooling & cleanup, weekday/weekend reset-day overrides, and exact allowed-window boundaries), unmodified permission-free startup, selected-tab observer isolation, active-tab badge updates, closed-shadow purpose-prompt visit nudge and privacy, draft preservation across cooldown/visit/group/schedule blocks, `/messages` exemption, and `report.html` filtering/download/clear-history/group/schedule flows.
 
 ## Layout
 
@@ -93,11 +99,13 @@ src/
   badge.ts         # 4-character toolbar badge formatting and state colors
   content.ts       # Standalone foreground observer, warning toast, and closed-shadow modals
   engine.ts        # Deterministic interval accounting and local-calendar reset logic
+  groups.ts        # Shared site group pools, DST-safe reset, and removal cleanup
   history.ts       # Numeric-only DailyRecord history, 365-day retention, and JSON/CSV export
   intent-session.ts # Session-scoped host acknowledgement for the purpose prompt
   popup-client.ts  # Popup messaging and permission-request helpers
-  popup.ts         # macOS-native popup state, live countdown, and tab-scope controls
-  report.ts        # Standalone local habit report dashboard (7d/30d, charts, export)
+  popup.ts         # macOS-native popup state, live countdown, pool chip, and tab-scope controls
+  report.ts        # Standalone local habit report dashboard (charts, groups, schedules, export)
+  schedule.ts      # Weekday/weekend limit overrides and same-day allowed local time windows
   sites.ts         # Domain normalization, origin patterns, and purpose bucket types
   tab-scope.ts     # Session-scoped selected-tab registry
   worker.ts        # Single state writer, badge updates, and message routing

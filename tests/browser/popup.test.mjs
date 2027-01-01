@@ -878,4 +878,150 @@ for (const channel of channels) {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  test(`Shared site groups and scheduled allowed windows in ${channel}`, { timeout: 60_000 }, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'timefence-groups-sched-'));
+    const path = join(root, 'fixture-extension');
+    const profile = join(root, 'profile');
+    let context;
+    try {
+      await cp(dist, path, { recursive: true });
+      await writeFile(join(path, 'manifest.json'), JSON.stringify({
+        ...manifest, host_permissions: fixtureOrigins([host, 'youtube.com', 'x.com']),
+      }));
+      let run = await open(profile, path, channel);
+      ({ context } = run);
+      let { popup, worker } = run;
+      const errors = [];
+
+      // 1. Add starter group in report.html and verify popup shows live pool chip.
+      const report = await context.newPage();
+      report.on('pageerror', e => errors.push(e.message));
+      report.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+      await report.goto(new URL('report.html', worker.url()).href);
+      await report.locator('#add-starter-group').waitFor({ state: 'visible' });
+      await report.locator('#add-starter-group').click();
+      await report.getByText('Social & Video').waitFor();
+      await report.getByText('1h left today').waitFor();
+
+      await popup.reload();
+      await popup.getByRole('tab', { name: 'Facebook' }).waitFor();
+      await popup.getByText('Pool: 1h left').waitFor();
+      await popup.getByRole('tab', { name: 'X', exact: true }).click();
+      await popup.getByText('Pool: 1h left').waitFor();
+
+      // 2. Exhaust group pool and verify cross-site blocking on x.com while /messages stays exempt.
+      await worker.evaluate(async () => {
+        const now = new Date();
+        const anchor = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 6, 0, 0, 0);
+        if (anchor.getTime() > now.getTime()) anchor.setDate(anchor.getDate() - 1);
+        const { timefence } = await chrome.storage.local.get('timefence');
+        timefence.groupUsage = {
+          'social-video': { day: anchor.getTime(), activeMs: 3_600_000 },
+        };
+        await chrome.storage.local.set({ timefence });
+      });
+      await context.close();
+      context = undefined;
+      run = await open(profile, path, channel);
+      ({ context, popup, worker } = run);
+
+      await popup.getByText('Group limit · resets 06:00').waitFor();
+      await popup.getByText('Pool: 0m left').waitFor();
+
+      const xPage = await context.newPage();
+      await xPage.route('https://x.com/**', route => route.fulfill({
+        contentType: 'text/html; charset=utf-8',
+        body: '<textarea aria-label="Draft">Preserved X draft</textarea>',
+      }));
+      await xPage.goto('https://x.com/home');
+      await xPage.bringToFront();
+      const xCdp = await context.newCDPSession(xPage);
+      const findHeading = async cdp => {
+        const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
+        const stack = [root];
+        while (stack.length) {
+          const node = stack.pop();
+          if (node.nodeName === 'H2' && (node.attributes ?? []).includes('tf-heading')) return node;
+          if (node.shadowRoots) stack.push(...node.shadowRoots);
+          if (node.children) stack.push(...node.children);
+        }
+      };
+      let xHeading;
+      for (let i = 0; i < 60; i++) {
+        xHeading = await findHeading(xCdp);
+        if (xHeading) break;
+        await new Promise(r => setTimeout(r, 150));
+      }
+      assert.ok(xHeading, 'group limit overlay must appear on x.com');
+      assert.match((await xCdp.send('DOM.getOuterHTML', { nodeId: xHeading.nodeId })).outerHTML, /Group limit reached/);
+      assert.equal(await xPage.locator('textarea').inputValue(), 'Preserved X draft');
+      await xCdp.detach();
+      await xPage.close();
+
+      // 3. Configure schedule on facebook.com in report.html (reject invalid window, save valid closed window).
+      const schedReport = await context.newPage();
+      schedReport.on('pageerror', e => errors.push(e.message));
+      schedReport.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+      await schedReport.goto(new URL('report.html', worker.url()).href);
+      // Clear exhausted group so schedule block takes precedence cleanly.
+      schedReport.once('dialog', d => d.accept());
+      await schedReport.getByRole('button', { name: 'Delete' }).click();
+      await schedReport.locator('#add-starter-group').waitFor({ state: 'visible' });
+
+      const fbCard = schedReport.locator('.schedule-card[data-host="facebook.com"]');
+      await fbCard.locator('input[type="checkbox"]').check();
+      await fbCard.getByLabel('Allowed windows for facebook.com').fill('22:00-02:00');
+      await fbCard.getByRole('button', { name: 'Save Facebook' }).click();
+      await fbCard.locator('.inline-error').getByText(/same day/i).waitFor();
+
+      const nowHour = new Date().getHours();
+      const openHour = nowHour >= 21 ? 9 : nowHour + 2;
+      const closeHour = openHour + 1;
+      const openStr = `${String(openHour).padStart(2, '0')}:00`;
+      const closeStr = `${String(closeHour).padStart(2, '0')}:00`;
+      await fbCard.getByLabel('Allowed windows for facebook.com').fill(`${openStr}-${closeStr}`);
+      await fbCard.getByRole('button', { name: 'Save Facebook' }).click();
+      await fbCard.getByText('Saved').waitFor();
+
+      // Restart context to verify persistence across worker reloads.
+      await context.close();
+      context = undefined;
+      run = await open(profile, path, channel);
+      ({ context, popup, worker } = run);
+      await popup.getByText(`Opens at ${openStr}`).waitFor();
+
+      // Facebook feed blocks with Opens at HH:MM and preserves draft; /messages remains exempt.
+      const fbPage = await context.newPage();
+      await fbPage.route('https://www.facebook.com/**', route => route.fulfill({
+        contentType: 'text/html; charset=utf-8',
+        body: '<textarea aria-label="Draft">Preserved schedule draft</textarea>',
+      }));
+      await fbPage.goto('https://www.facebook.com/feed');
+      await fbPage.bringToFront();
+      const fbCdp = await context.newCDPSession(fbPage);
+      let fbHeading;
+      for (let i = 0; i < 60; i++) {
+        fbHeading = await findHeading(fbCdp);
+        if (fbHeading) break;
+        await new Promise(r => setTimeout(r, 150));
+      }
+      assert.ok(fbHeading, 'schedule overlay must render on facebook.com');
+      assert.match((await fbCdp.send('DOM.getOuterHTML', { nodeId: fbHeading.nodeId })).outerHTML, new RegExp(`Opens at ${openStr}`));
+      assert.equal(await fbPage.locator('textarea').inputValue(), 'Preserved schedule draft');
+
+      await fbPage.goto('https://www.facebook.com/messages/t/exempt');
+      await new Promise(r => setTimeout(r, 1_200));
+      assert.equal(await findHeading(fbCdp), undefined, '/messages must remain exempt outside allowed windows');
+      const afterSched = await worker.evaluate(async () => (await chrome.storage.local.get('timefence')).timefence);
+      assert.equal(afterSched.usage?.['facebook.com']?.visits ?? 0, 0);
+
+      await fbCdp.detach();
+      await fbPage.close();
+      assert.deepEqual(errors, []);
+    } finally {
+      await context?.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 }

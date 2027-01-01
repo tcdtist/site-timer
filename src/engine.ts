@@ -1,3 +1,4 @@
+import { currentWindowEnd, effectiveDailyMinutes, effectiveMaxVisits, scheduleBlockDecision, type ScheduleRule } from './schedule.js';
 import { minute, visitGraceMs, type BlockDecision, type BlockReason, type Site } from './sites.js';
 
 export const maxGap = 2_500;
@@ -66,21 +67,36 @@ export function reconcile(site: Site, usage: Usage | undefined, now: number): Us
   return next;
 }
 
-const blockRank: Record<BlockReason, number> = { daily: 3, visit: 2, group: 2, schedule: 2, cooldown: 1 };
+const blockRank: Record<BlockReason, number> = { daily: 4, group: 3, visit: 2, schedule: 2, cooldown: 1 };
+
+export function effectiveSite(site: Site, now: number): Site {
+  if (!site.schedule?.enabled) return site;
+  const day = dayStart(now, site.reset);
+  const daily = effectiveDailyMinutes(site.daily, site.schedule, day);
+  const maxVisits = effectiveMaxVisits(site.maxVisits ?? 0, site.schedule, day);
+  return daily === site.daily && maxVisits === (site.maxVisits ?? 0)
+    ? site
+    : { ...site, daily, maxVisits };
+}
 
 export function blockDecision(site: Site, usage: Usage, now: number): BlockDecision | undefined {
-  const resetAt = nextDay(dayStart(now, site.reset), site.reset);
+  const activeSite = effectiveSite(site, now);
+  const resetAt = nextDay(dayStart(now, activeSite.reset), activeSite.reset);
   const candidates: BlockDecision[] = [];
   if (usage.cooldownUntil > now) {
     candidates.push({ until: usage.cooldownUntil, reason: 'cooldown' });
   }
-  if (site.limit !== 'session' && usage.daily >= site.daily * minute) {
+  if (activeSite.limit !== 'session' && usage.daily >= activeSite.daily * minute) {
     candidates.push({ until: resetAt, reason: 'daily' });
   }
-  const maxVisits = site.maxVisits ?? 0;
+  const maxVisits = activeSite.maxVisits ?? 0;
   // Last-visit invariant: allow the final visit (N/N) to finish; block only once it ends.
   if (maxVisits > 0 && !usage.visitActive && (usage.visits ?? 0) >= maxVisits) {
     candidates.push({ until: resetAt, reason: 'visit' });
+  }
+  const sched = scheduleBlockDecision(activeSite.schedule, now);
+  if (sched) {
+    candidates.push({ until: sched.until, reason: 'schedule', opensLabel: sched.opensLabel });
   }
   if (!candidates.length) return;
   return candidates.reduce((best, item) =>
@@ -93,10 +109,11 @@ export function blockUntil(site: Site, usage: Usage, now: number) {
   return blockDecision(site, usage, now)?.until ?? 0;
 }
 
-export function remaining(site: Site, usage: Usage) {
+export function remaining(site: Site, usage: Usage, now?: number) {
+  const activeSite = now !== undefined ? effectiveSite(site, now) : site;
   return Math.max(0, Math.min(
-    site.limit === 'daily' ? Infinity : site.session * minute - usage.session,
-    site.limit === 'session' ? Infinity : site.daily * minute - usage.daily,
+    activeSite.limit === 'daily' ? Infinity : activeSite.session * minute - usage.session,
+    activeSite.limit === 'session' ? Infinity : activeSite.daily * minute - usage.daily,
   ));
 }
 
@@ -121,6 +138,7 @@ export class Engine {
     existing?: Usage,
     onCharge?: (slice: ChargeSlice) => void,
     onVisit?: (event: VisitEvent) => void,
+    options?: { maxChargeMs?: number; extraSchedules?: Array<ScheduleRule | undefined>; onCooldown?: () => void },
   ): Usage {
     const previous = this.previous;
     if (previous?.source === current.source && current.seq <= previous.seq && current.at >= previous.at - maxGap) {
@@ -144,17 +162,30 @@ export class Engine {
 
     const usage = reconcile(site, existing, previous.at);
     let cursor = previous.at;
+    let budgetCap = options?.maxChargeMs ?? Infinity;
+    const allSchedules = [site.schedule, ...(options?.extraSchedules ?? [])];
     while (cursor < end) {
       reconcile(site, usage, cursor);
-      const boundary = Math.min(end, nextDay(dayStart(cursor, site.reset), site.reset));
-      const blocked = blockUntil(site, usage, cursor);
+      const activeSite = effectiveSite(site, cursor);
+      let boundary = Math.min(end, nextDay(dayStart(cursor, activeSite.reset), activeSite.reset));
+      for (const sched of allSchedules) {
+        const wEnd = currentWindowEnd(sched, cursor);
+        if (wEnd !== undefined && wEnd > cursor) boundary = Math.min(boundary, wEnd);
+      }
+      const blocked = blockUntil(activeSite, usage, cursor);
       if (blocked > cursor) {
         cursor = Math.min(blocked, boundary);
         continue;
       }
-      const take = Math.min(boundary - cursor, remaining(site, usage));
+      const scheduleStop = allSchedules.some(sched => !!scheduleBlockDecision(sched, cursor));
+      if (scheduleStop || budgetCap <= 0) {
+        cursor = boundary;
+        continue;
+      }
+      const take = Math.min(boundary - cursor, remaining(activeSite, usage), budgetCap);
       if (take > 0) {
-        onCharge?.({ day: dayStart(cursor, site.reset), ms: take, startAt: cursor, endAt: cursor + take });
+        budgetCap -= take;
+        onCharge?.({ day: dayStart(cursor, activeSite.reset), ms: take, startAt: cursor, endAt: cursor + take });
         usage.lastActiveAt = cursor + take;
         if (!usage.visitActive) {
           const nextVisitMs = (usage.visitMs ?? 0) + take;
@@ -164,22 +195,24 @@ export class Engine {
             delete usage.visitMs;
             // Attribute the visit to the final millisecond of the charged interval
             // so a commit landing exactly on the reset boundary shares the interval's day and hour.
-            onVisit?.({ day: dayStart(cursor, site.reset), at: cursor + take - 1 });
+            onVisit?.({ day: dayStart(cursor, activeSite.reset), at: cursor + take - 1 });
           } else {
             usage.visitMs = nextVisitMs;
           }
         }
       }
-      if (site.limit !== 'daily') usage.session += take;
-      if (site.limit !== 'session') usage.daily += take;
+      if (activeSite.limit !== 'daily') usage.session += take;
+      if (activeSite.limit !== 'session') usage.daily += take;
       cursor += take;
       this.charging ||= take > 0;
-      if (site.limit !== 'daily' && usage.session >= site.session * minute) {
-        usage.cooldownUntil = cursor + site.cooldown * minute;
+      if (activeSite.limit !== 'daily' && usage.session >= activeSite.session * minute) {
+        usage.cooldownUntil = cursor + activeSite.cooldown * minute;
         delete usage.lastActiveAt;
         delete usage.visitMs;
         delete usage.visitActive;
+        options?.onCooldown?.();
       }
+      if (take === 0) break;
     }
     return reconcile(site, usage, current.at);
   }

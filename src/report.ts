@@ -1,5 +1,7 @@
 import { dayStart } from './engine.js';
+import { slugifyGroupId, type SiteGroup } from './groups.js';
 import { emptyHours, formatExportCsv, formatExportJson, localDateKey, type SiteHistory } from './history.js';
+import { formatWindowsText, isWeekendDay, parseWindowsText, type DayOverride, type ScheduleRule } from './schedule.js';
 import { intentBuckets, intentLabels, type IntentCounts } from './sites.js';
 
 type ReportSite = {
@@ -8,17 +10,29 @@ type ReportSite = {
   daily: number;
   maxVisits: number;
   pinned: boolean;
+  schedule?: ScheduleRule;
+};
+
+type ReportGroup = SiteGroup & {
+  effectiveDailyMinutes: number;
+  effectiveMaxVisits: number;
+  todayActiveMs: number;
+  todayVisits: number;
+  remainingMs: number | null;
 };
 
 type ReportPayload = {
   now: number;
   sites: ReportSite[];
+  groups: ReportGroup[];
   history: Record<string, SiteHistory>;
 };
 
 let data: ReportPayload | undefined;
 let rangeDays: 7 | 30 = 7;
 let selectedHost = '';
+let editingGroupId = '';
+let groupChecksReady = false;
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const labelFor = (host: string) =>
@@ -87,6 +101,16 @@ function activeHosts(): string[] {
   return ordered;
 }
 
+function parseOptionalInt(input: HTMLInputElement, min: number, max: number, label: string): { value?: number; error?: string } {
+  const raw = input.value.trim();
+  if (!raw) return {};
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < min || n > max) {
+    return { error: `${label} must be an integer between ${min} and ${max}.` };
+  }
+  return { value: n };
+}
+
 async function sendReport<T = ReportPayload>(msg: object): Promise<T> {
   const result = await chrome.runtime.sendMessage(msg);
   if (!result || result.error) throw Error(result?.error ?? 'Could not load habit history.');
@@ -125,6 +149,268 @@ function renderSiteOptions() {
   select.value = selectedHost;
 }
 
+function resetGroupForm() {
+  editingGroupId = '';
+  byId('group-form-title').textContent = 'New group';
+  byId<HTMLInputElement>('group-id').value = '';
+  byId<HTMLInputElement>('group-name').value = '';
+  byId<HTMLInputElement>('group-daily').value = '60';
+  byId<HTMLInputElement>('group-visits').value = '0';
+  byId<HTMLInputElement>('group-reset').value = '6';
+  byId<HTMLInputElement>('group-sched-enabled').checked = false;
+  byId<HTMLInputElement>('group-wd-daily').value = '';
+  byId<HTMLInputElement>('group-wd-visits').value = '';
+  byId<HTMLInputElement>('group-we-daily').value = '';
+  byId<HTMLInputElement>('group-we-visits').value = '';
+  byId<HTMLInputElement>('group-windows').value = '';
+  byId('group-error').textContent = '';
+  byId('group-cancel-btn').hidden = true;
+  renderGroupHostChecks(new Set(data?.sites.map(s => s.host) ?? []));
+}
+
+function renderGroupHostChecks(checked: Set<string>) {
+  const wrap = byId('group-hosts');
+  if (!data?.sites.length) {
+    wrap.textContent = 'Add tracked sites from the popup first.';
+    return;
+  }
+  wrap.replaceChildren(...data.sites.map(site => {
+    const label = document.createElement('label');
+    label.className = 'check-inline';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.name = 'group-host';
+    cb.value = site.host;
+    cb.checked = checked.has(site.host);
+    const text = document.createElement('span');
+    text.textContent = labelFor(site.host);
+    label.append(cb, text);
+    return label;
+  }));
+}
+
+function populateGroupForm(group: ReportGroup) {
+  editingGroupId = group.id;
+  byId('group-form-title').textContent = `Edit group · ${group.name}`;
+  byId<HTMLInputElement>('group-id').value = group.id;
+  byId<HTMLInputElement>('group-name').value = group.name;
+  byId<HTMLInputElement>('group-daily').value = String(group.dailyMinutes);
+  byId<HTMLInputElement>('group-visits').value = String(group.maxVisits ?? 0);
+  byId<HTMLInputElement>('group-reset').value = String(group.reset);
+  byId<HTMLInputElement>('group-sched-enabled').checked = group.schedule?.enabled === true;
+  byId<HTMLInputElement>('group-wd-daily').value = group.schedule?.weekday?.dailyMinutes !== undefined ? String(group.schedule.weekday.dailyMinutes) : '';
+  byId<HTMLInputElement>('group-wd-visits').value = group.schedule?.weekday?.maxVisits !== undefined ? String(group.schedule.weekday.maxVisits) : '';
+  byId<HTMLInputElement>('group-we-daily').value = group.schedule?.weekend?.dailyMinutes !== undefined ? String(group.schedule.weekend.dailyMinutes) : '';
+  byId<HTMLInputElement>('group-we-visits').value = group.schedule?.weekend?.maxVisits !== undefined ? String(group.schedule.weekend.maxVisits) : '';
+  byId<HTMLInputElement>('group-windows').value = formatWindowsText(group.schedule?.windows);
+  byId('group-error').textContent = '';
+  byId('group-cancel-btn').hidden = false;
+  renderGroupHostChecks(new Set(group.hosts));
+}
+
+function renderGroups(dateSet: Set<string>) {
+  if (!data) return;
+  const starterBtn = byId<HTMLButtonElement>('add-starter-group');
+  starterBtn.hidden = data.groups.length > 0 || data.sites.length === 0;
+
+  const list = byId('groups-list');
+  if (!data.groups.length) {
+    list.replaceChildren();
+  } else {
+    list.replaceChildren(...data.groups.map(group => {
+      let rangeVisits = 0;
+      let rangeActiveMs = 0;
+      for (const host of group.hosts) {
+        for (const rec of data!.history[host] ?? []) {
+          if (!dateSet.has(localDateKey(rec.day))) continue;
+          rangeVisits += rec.visits;
+          rangeActiveMs += rec.activeMs;
+        }
+      }
+      const card = document.createElement('div');
+      card.className = 'group-item';
+      const head = document.createElement('div');
+      head.className = 'group-head';
+      const left = document.createElement('div');
+      const title = document.createElement('span');
+      title.className = 'group-title';
+      title.textContent = group.name;
+      left.append(title);
+      if (group.remainingMs !== null) {
+        const pill = document.createElement('span');
+        pill.className = 'group-pool-pill';
+        pill.textContent = `${formatMinutes(group.remainingMs)} left today`;
+        left.append(pill);
+      }
+      const actions = document.createElement('div');
+      actions.className = 'group-actions';
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'btn';
+      edit.textContent = 'Edit';
+      edit.addEventListener('click', () => populateGroupForm(group));
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'btn danger';
+      del.textContent = 'Delete';
+      del.addEventListener('click', async () => {
+        if (!confirm(`Delete group "${group.name}"? Member sites stay tracked individually.`)) return;
+        try {
+          data = await sendReport({ type: 'group-delete', id: group.id });
+          if (editingGroupId === group.id) resetGroupForm();
+          render();
+        } catch (error) {
+          byId('group-error').textContent = error instanceof Error ? error.message : 'Could not delete group.';
+        }
+      });
+      actions.append(edit, del);
+      head.append(left, actions);
+
+      const meta = document.createElement('div');
+      meta.className = 'group-meta';
+      const limitLabel = group.effectiveDailyMinutes > 0 ? `${group.effectiveDailyMinutes}m/day` : 'No minute cap';
+      const visitLabel = group.effectiveMaxVisits > 0 ? ` · ${group.effectiveMaxVisits} visits/day` : '';
+      const schedLabel = group.schedule?.enabled && group.schedule.windows?.length
+        ? ` · Allowed ${formatWindowsText(group.schedule.windows)}`
+        : '';
+      meta.textContent = `${group.hosts.join(', ')} · ${limitLabel}${visitLabel}${schedLabel} · Last ${rangeDays}d: ${rangeVisits} visits, ${formatMinutes(rangeActiveMs)}`;
+      card.append(head, meta);
+      return card;
+    }));
+  }
+
+  if (!editingGroupId && !groupChecksReady) {
+    renderGroupHostChecks(new Set(data.sites.map(s => s.host)));
+    groupChecksReady = true;
+  }
+}
+
+function renderSchedules() {
+  if (!data) return;
+  const wrap = byId('schedules-list');
+  wrap.replaceChildren(...data.sites.map(site => {
+    const card = document.createElement('form');
+    card.className = 'schedule-card';
+    card.dataset.host = site.host;
+
+    const head = document.createElement('div');
+    head.className = 'schedule-head';
+    const titleWrap = document.createElement('div');
+    const title = document.createElement('span');
+    title.className = 'schedule-title';
+    title.textContent = labelFor(site.host);
+    if (labelFor(site.host) !== site.host) {
+      const sub = document.createElement('span');
+      sub.className = 'site-host-sub';
+      sub.textContent = site.host;
+      title.append(sub);
+    }
+    titleWrap.append(title);
+
+    const toggleLabel = document.createElement('label');
+    toggleLabel.className = 'check-inline';
+    const toggle = document.createElement('input');
+    toggle.type = 'checkbox';
+    toggle.checked = site.schedule?.enabled === true;
+    toggle.setAttribute('aria-label', `Enable schedule for ${site.host}`);
+    const toggleText = document.createElement('span');
+    toggleText.textContent = 'Enabled';
+    toggleLabel.append(toggle, toggleText);
+    head.append(titleWrap, toggleLabel);
+
+    const body = document.createElement('div');
+    body.className = 'schedule-body';
+    const grid = document.createElement('div');
+    grid.className = 'form-grid';
+
+    const makeNum = (labelText: string, val: number | undefined, min: number, max: number, placeholder: string) => {
+      const label = document.createElement('label');
+      label.className = 'field';
+      const span = document.createElement('span');
+      span.textContent = labelText;
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.min = String(min);
+      input.max = String(max);
+      input.step = '1';
+      input.placeholder = placeholder;
+      input.value = val !== undefined ? String(val) : '';
+      label.append(span, input);
+      return { label, input };
+    };
+
+    const wdDaily = makeNum('Weekday daily (min)', site.schedule?.weekday?.dailyMinutes, 5, 480, `${site.daily}`);
+    const wdVisits = makeNum('Weekday visits', site.schedule?.weekday?.maxVisits, 0, 50, `${site.maxVisits || 'Off'}`);
+    const weDaily = makeNum('Weekend daily (min)', site.schedule?.weekend?.dailyMinutes, 5, 480, `${site.daily}`);
+    const weVisits = makeNum('Weekend visits', site.schedule?.weekend?.maxVisits, 0, 50, `${site.maxVisits || 'Off'}`);
+    grid.append(wdDaily.label, wdVisits.label, weDaily.label, weVisits.label);
+
+    const winLabel = document.createElement('label');
+    winLabel.className = 'field';
+    const winSpan = document.createElement('span');
+    winSpan.textContent = 'Allowed windows (24h, same day, comma-separated; blank = all day)';
+    const winInput = document.createElement('input');
+    winInput.type = 'text';
+    winInput.placeholder = '12:00-13:30, 19:30-21:30';
+    winInput.value = formatWindowsText(site.schedule?.windows);
+    winInput.setAttribute('aria-label', `Allowed windows for ${site.host}`);
+    winLabel.append(winSpan, winInput);
+
+    const err = document.createElement('p');
+    err.className = 'inline-error';
+    err.setAttribute('role', 'alert');
+
+    const actions = document.createElement('div');
+    actions.className = 'form-actions';
+    const save = document.createElement('button');
+    save.type = 'submit';
+    save.className = 'btn primary';
+    save.textContent = `Save ${labelFor(site.host)}`;
+    const saved = document.createElement('span');
+    saved.className = 'inline-saved';
+    actions.append(save, saved);
+
+    body.append(grid, winLabel, err, actions);
+    card.append(head, body);
+
+    card.addEventListener('submit', async event => {
+      event.preventDefault();
+      err.textContent = '';
+      saved.textContent = '';
+      const parsedWin = parseWindowsText(winInput.value);
+      if (parsedWin.error) { err.textContent = parsedWin.error; return; }
+      const pWdD = parseOptionalInt(wdDaily.input, 5, 480, 'Weekday daily');
+      const pWdV = parseOptionalInt(wdVisits.input, 0, 50, 'Weekday visits');
+      const pWeD = parseOptionalInt(weDaily.input, 5, 480, 'Weekend daily');
+      const pWeV = parseOptionalInt(weVisits.input, 0, 50, 'Weekend visits');
+      for (const res of [pWdD, pWdV, pWeD, pWeV]) {
+        if (res.error) { err.textContent = res.error; return; }
+      }
+      const weekday: DayOverride = {};
+      if (pWdD.value !== undefined) weekday.dailyMinutes = pWdD.value;
+      if (pWdV.value !== undefined) weekday.maxVisits = pWdV.value;
+      const weekend: DayOverride = {};
+      if (pWeD.value !== undefined) weekend.dailyMinutes = pWeD.value;
+      if (pWeV.value !== undefined) weekend.maxVisits = pWeV.value;
+      const schedule: ScheduleRule = { enabled: toggle.checked };
+      if (Object.keys(weekday).length) schedule.weekday = weekday;
+      if (Object.keys(weekend).length) schedule.weekend = weekend;
+      if (parsedWin.windows.length) schedule.windows = parsedWin.windows;
+      try {
+        data = await sendReport({ type: 'schedule-save', host: site.host, schedule });
+        render();
+        renderSchedules();
+        const nextCard = wrap.querySelector(`[data-host="${site.host}"] .inline-saved`);
+        if (nextCard) nextCard.textContent = 'Saved';
+      } catch (error) {
+        err.textContent = error instanceof Error ? error.message : 'Could not save schedule.';
+      }
+    });
+
+    return card;
+  }));
+}
+
 function render() {
   if (!data) return;
   const hosts = activeHosts();
@@ -140,6 +426,19 @@ function render() {
   let totalVisits = 0;
   let totalActiveMs = 0;
   let totalBlocked = 0;
+  let weekdayVisits = 0;
+  let weekdayMs = 0;
+  let weekendVisits = 0;
+  let weekendMs = 0;
+  let weekdayDays = 0;
+  let weekendDays = 0;
+
+  for (const key of dateKeys) {
+    const [y, m, d] = key.split('-').map(Number);
+    const ms = new Date(y, m - 1, d, 12, 0, 0, 0).getTime();
+    if (isWeekendDay(ms)) weekendDays += 1;
+    else weekdayDays += 1;
+  }
 
   const siteStats = new Map<string, { visits: number; activeMs: number; blockedHits: number; activeDates: Set<string>; hours: number[] }>();
   for (const host of hosts) {
@@ -163,6 +462,13 @@ function render() {
       totalVisits += rec.visits;
       totalActiveMs += rec.activeMs;
       totalBlocked += rec.blockedHits;
+      if (isWeekendDay(rec.day)) {
+        weekendVisits += rec.visits;
+        weekendMs += rec.activeMs;
+      } else {
+        weekdayVisits += rec.visits;
+        weekdayMs += rec.activeMs;
+      }
       for (let h = 0; h < 24; h++) hours[h] += rec.hours[h] ?? 0;
       for (const b of intentBuckets) {
         const count = rec.intents[b] ?? 0;
@@ -189,6 +495,10 @@ function render() {
   byId('stat-peak-meta').textContent = peak
     ? `${peak.count} ${peak.count === 1 ? 'visit' : 'visits'} in peak hour`
     : 'Local clock';
+
+  byId('weekday-summary').textContent = `${weekdayVisits} ${weekdayVisits === 1 ? 'visit' : 'visits'} · ${formatMinutes(weekdayDays > 0 ? weekdayMs / weekdayDays : 0)} / day`;
+  byId('weekend-summary').textContent = `${weekendVisits} ${weekendVisits === 1 ? 'visit' : 'visits'} · ${formatMinutes(weekendDays > 0 ? weekendMs / weekendDays : 0)} / day`;
+  byId('split-range-meta').textContent = `Last ${rangeDays} days`;
 
   byId('empty-state').hidden = hasAnyData;
   if (!hasAnyData) {
@@ -229,6 +539,7 @@ function render() {
       ? `Daily activity for last ${rangeDays} days: ${totalVisits} visits, ${formatMinutes(totalActiveMs)} total; peak day ${formatShortDate(peakDay.key)} with ${formatMinutes(peakDay.activeMs)} and ${peakDay.visits} visits`
       : `Daily activity for last ${rangeDays} days: no recorded activity`,
   );
+
   const cols = dateKeys.map((key, idx) => {
     const entry = byDate.get(key)!;
     const col = document.createElement('div');
@@ -353,6 +664,8 @@ function render() {
     );
     return tr;
   }));
+
+  renderGroups(dateSet);
 }
 
 async function load() {
@@ -361,6 +674,7 @@ async function load() {
     data = await sendReport({ type: 'report' });
     renderSiteOptions();
     render();
+    renderSchedules();
   } catch (error) {
     byId('report-error').textContent = error instanceof Error ? error.message : 'Could not load habit history.';
   }
@@ -405,6 +719,89 @@ byId('clear-history').addEventListener('click', async () => {
     render();
   } catch (error) {
     byId('report-error').textContent = error instanceof Error ? error.message : 'Could not clear history.';
+  }
+});
+
+byId('add-starter-group').addEventListener('click', async () => {
+  if (!data) return;
+  const defaults = ['facebook.com', 'youtube.com', 'x.com'].filter(h => data!.sites.some(s => s.host === h));
+  const hosts = defaults.length ? defaults : data.sites.map(s => s.host);
+  if (!hosts.length) return;
+  try {
+    data = await sendReport({
+      type: 'group-save',
+      group: { id: 'social-video', name: 'Social & Video', hosts, dailyMinutes: 60, maxVisits: 0, reset: 6 },
+    });
+    render();
+  } catch (error) {
+    byId('group-error').textContent = error instanceof Error ? error.message : 'Could not add starter group.';
+  }
+});
+
+byId('group-cancel-btn').addEventListener('click', () => resetGroupForm());
+
+byId('group-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const errEl = byId('group-error');
+  errEl.textContent = '';
+  const name = byId<HTMLInputElement>('group-name').value.trim();
+  const hosts = [...document.querySelectorAll<HTMLInputElement>('input[name="group-host"]:checked')].map(el => el.value);
+  if (!name || !hosts.length) {
+    errEl.textContent = 'Enter a group name and select at least one tracked site.';
+    return;
+  }
+  const daily = Number(byId<HTMLInputElement>('group-daily').value);
+  if (!Number.isInteger(daily) || (daily !== 0 && (daily < 5 || daily > 480))) {
+    errEl.textContent = 'Daily limit must be 0 (off) or between 5 and 480 minutes.';
+    return;
+  }
+  const visits = Number(byId<HTMLInputElement>('group-visits').value);
+  if (!Number.isInteger(visits) || visits < 0 || visits > 100) {
+    errEl.textContent = 'Visit cap must be between 0 and 100.';
+    return;
+  }
+  const reset = Number(byId<HTMLInputElement>('group-reset').value);
+  if (!Number.isInteger(reset) || reset < 0 || reset > 23) {
+    errEl.textContent = 'Reset hour must be between 0 and 23.';
+    return;
+  }
+  const parsedWin = parseWindowsText(byId<HTMLInputElement>('group-windows').value);
+  if (parsedWin.error) { errEl.textContent = parsedWin.error; return; }
+  const pWdD = parseOptionalInt(byId<HTMLInputElement>('group-wd-daily'), 5, 480, 'Weekday daily');
+  const pWdV = parseOptionalInt(byId<HTMLInputElement>('group-wd-visits'), 0, 100, 'Weekday visits');
+  const pWeD = parseOptionalInt(byId<HTMLInputElement>('group-we-daily'), 5, 480, 'Weekend daily');
+  const pWeV = parseOptionalInt(byId<HTMLInputElement>('group-we-visits'), 0, 100, 'Weekend visits');
+  for (const res of [pWdD, pWdV, pWeD, pWeV]) {
+    if (res.error) { errEl.textContent = res.error; return; }
+  }
+  const weekday: DayOverride = {};
+  if (pWdD.value !== undefined) weekday.dailyMinutes = pWdD.value;
+  if (pWdV.value !== undefined) weekday.maxVisits = pWdV.value;
+  const weekend: DayOverride = {};
+  if (pWeD.value !== undefined) weekend.dailyMinutes = pWeD.value;
+  if (pWeV.value !== undefined) weekend.maxVisits = pWeV.value;
+
+  const schedEnabled = byId<HTMLInputElement>('group-sched-enabled').checked;
+  const hasSchedule = schedEnabled || Object.keys(weekday).length > 0 || Object.keys(weekend).length > 0 || parsedWin.windows.length > 0;
+  const schedule: ScheduleRule | undefined = hasSchedule
+    ? {
+        enabled: schedEnabled,
+        ...(Object.keys(weekday).length ? { weekday } : {}),
+        ...(Object.keys(weekend).length ? { weekend } : {}),
+        ...(parsedWin.windows.length ? { windows: parsedWin.windows } : {}),
+      }
+    : undefined;
+
+  const id = editingGroupId || `${slugifyGroupId(name)}-${Date.now().toString(36).slice(-4)}`;
+  try {
+    data = await sendReport({
+      type: 'group-save',
+      group: { id, name, hosts, dailyMinutes: daily, maxVisits: visits, reset, ...(schedule ? { schedule } : {}) },
+    });
+    resetGroupForm();
+    render();
+  } catch (error) {
+    errEl.textContent = error instanceof Error ? error.message : 'Could not save group.';
   }
 });
 

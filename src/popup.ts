@@ -200,7 +200,7 @@ function statusCopy(site: SiteView, blockedMs: number): { state: string; text: s
       return { state: 'blocked', text: `Group limit · resets ${reset}` };
     }
     if (site.blockReason === 'schedule') {
-      return { state: 'blocked', text: 'Outside allowed window' };
+      return { state: 'blocked', text: site.opensLabel ? `Opens at ${site.opensLabel}` : 'Outside allowed window' };
     }
     return { state: 'daily_limit', text: `Daily limit · resets ${reset}` };
   }
@@ -232,7 +232,7 @@ function renderPickAction(site: SiteView) {
 
 function visitSummaryText(site: SiteView) {
   const visits = site.visits ?? 0;
-  const maxVisits = site.maxVisits ?? 0;
+  const maxVisits = site.effectiveMaxVisits ?? site.maxVisits ?? 0;
   if (maxVisits > 0) {
     if (site.blockReason === 'visit' || (!site.visitActive && visits >= maxVisits)) {
       return `${visits} of ${maxVisits} ${maxVisits === 1 ? 'visit' : 'visits'} used today`;
@@ -247,6 +247,16 @@ function visitSummaryText(site: SiteView) {
   }
   if (site.visitActive) return `Visit ${visits} today`;
   return `${visits} ${visits === 1 ? 'visit' : 'visits'} today`;
+}
+
+function formatPoolLeft(ms: number): string {
+  if (ms <= 0) return '0m left';
+  const totalMins = Math.ceil(ms / 60_000);
+  const hrs = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hrs > 0 && mins > 0) return `${hrs}h ${mins}m left`;
+  if (hrs > 0) return `${hrs}h left`;
+  return `${totalMins}m left`;
 }
 
 function renderTimer(site: SiteView) {
@@ -264,6 +274,12 @@ function renderTimer(site: SiteView) {
   byId('timer').textContent = site.granted ? duration : '—';
   byId('timer-caption').textContent = info.text;
   byId('visit-summary').textContent = visitSummaryText(site);
+  const poolChip = byId('pool-chip');
+  poolChip.hidden = !site.pool;
+  if (site.pool) {
+    poolChip.textContent = `Pool: ${formatPoolLeft(site.pool.remainingMs)}`;
+    poolChip.title = `${site.pool.name} (${Math.round(site.pool.dailyMs / 60_000)}m/day)`;
+  }
   byId('summary-card').dataset.state = info.state;
   byId('this-tab-chip').hidden = !site.onCurrentTab;
   byId('enable').hidden = site.granted;

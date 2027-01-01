@@ -1,7 +1,9 @@
+import type { ScheduleRule } from './schedule.js';
+
 export type Limit = 'session' | 'daily' | 'both';
 export type Method = 'interaction' | 'media' | 'focus';
 export type BlockReason = 'cooldown' | 'daily' | 'visit' | 'group' | 'schedule';
-export type BlockDecision = { until: number; reason: BlockReason };
+export type BlockDecision = { until: number; reason: BlockReason; opensLabel?: string };
 export const intentBuckets = ['notifications', 'ai_news', 'posting', 'work', 'quick_check', 'custom', 'skip'] as const;
 export type IntentBucket = (typeof intentBuckets)[number];
 export type IntentCounts = Partial<Record<IntentBucket, number>>;
@@ -28,6 +30,7 @@ export type Site = {
   idle: number;
   intent: boolean;
   activityLog?: boolean;
+  schedule?: ScheduleRule;
 };
 
 export const minute = 60_000;

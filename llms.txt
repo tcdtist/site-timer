@@ -6,7 +6,7 @@
 
 ```sh
 npm ci
-npm run check          # TypeScript build -> dist/ + deterministic unit tests (31 tests)
+npm run check          # TypeScript build -> dist/ + deterministic unit tests (40 tests)
 npx playwright install chromium
 npm run test:browser   # Unpacked MV3 browser tests (Chromium; add BROWSER_CHANNELS=chromium,msedge on macOS)
 (cd dist && zip -r ../timefence.zip .)
@@ -19,7 +19,8 @@ npm run test:browser   # Unpacked MV3 browser tests (Chromium; add BROWSER_CHANN
 ## Architecture & Invariants
 
 - **Single state writer**: `src/worker.ts` owns all mutations to `chrome.storage.local` (`key: "timefence"`, `accessLevel: "TRUSTED_CONTEXTS"`) and `chrome.storage.session` (`keys: "timefenceTabs", "timefenceIntentReady", "timefenceBlocked"`). All messages are serialized through `enqueue()`.
-- **Habit history & report page**: `src/history.ts` maintains strictly numeric `DailyRecord` entries (`day`, `visits`, `activeMs`, `blockedHits`, `hours[24]`, `intents`) with 365-day rolling local retention under `state.history[host]`. `blockedHits` deduplicate per active blocked episode via `timefenceBlocked` (`${tabId}:${documentId}` -> episode key). `report.html` (`src/report.ts`) is authorized only for `report` and `clear-history` messages, renders plain HTML/CSS charts (zero libraries), and exports numeric-only JSON/CSV (never `state.activity` titles or URLs).
+- **Habit history & report page**: `src/history.ts` maintains strictly numeric `DailyRecord` entries (`day`, `visits`, `activeMs`, `blockedHits`, `hours[24]`, `intents`) with 365-day rolling local retention under `state.history[host]`. `blockedHits` deduplicate per active blocked episode via `timefenceBlocked` (`${tabId}:${documentId}` -> episode key). `report.html` (`src/report.ts`) is authorized only for `report`, `clear-history`, `group-save`, `group-delete`, and `schedule-save` messages, renders plain HTML/CSS charts (zero libraries), and exports numeric-only JSON/CSV (never `state.activity` titles or URLs).
+- **Groups & schedules**: `src/groups.ts` enforces shared daily minute/visit pools (`min(siteRemaining, ...groupRemainings)`, atomic charging in `src/worker.ts`, last-visit invariant, automatic cleanup on site removal). `src/schedule.ts` resolves optional weekday/weekend limit overrides from `dayStart(now, reset)` and strict same-day `start < end` allowed local time windows (`reason: 'schedule'`, `opensLabel`, never consumes visits or clears active cooldowns). `src/content.ts` stays generic and standalone.
 - **Visit tracking & block seam**: `src/engine.ts` tracks `visits`, `visitMs`, `visitActive`, and `lastActiveAt` across all limit modes (`session`, `daily`, `both`). A visit commits only after `visitGraceMs` (`10s`) of cumulative active non-exempt counting, ends after `>= site.cooldown` inactivity (or session cooldown expiry), and never cuts off the final (`N/N`) visit mid-session. `blockDecision()` returns `{ until, reason }` (`'cooldown' | 'daily' | 'visit' | 'group' | 'schedule'`) so future features plug into `src/content.ts` and `src/badge.ts` generically.
 - **Content script isolation**: `src/content.ts` is injected via `chrome.scripting.executeScript` as a classic script (`files: ['content.js']`). Keep it a standalone IIFE with **no ES module `import` statements**.
 - **Closed Shadow DOM modals**: In-page purpose prompt and cooldown overlay use `attachShadow({ mode: 'closed' })`. Automated tests inspect them via CDP `DOM.getDocument({ depth: -1, pierce: true })`.
@@ -32,18 +33,20 @@ npm run test:browser   # Unpacked MV3 browser tests (Chromium; add BROWSER_CHANN
 ## Source Map
 
 - `src/activity-log.ts`: opt-in same-day title sanitization, merging, 50-item capping, and reset-day pruning.
-- `src/engine.ts`: pure interval accounting, `dayStart`, `reconcile`, `blockDecision`, `blockUntil`, `remaining`, `visitGraceMs` commit logic, optional `onCharge` slices and `onVisit` events.
+- `src/engine.ts`: pure interval accounting, `dayStart`, `reconcile`, `effectiveSite`, `blockDecision`, `blockUntil`, `remaining`, `visitGraceMs`, optional `onCharge`/`onVisit`/`maxChargeMs`/`extraSchedules`.
+- `src/groups.ts`: shared site group pools, sanitization, DST-safe reset, last-visit invariant, and site-removal cleanup.
 - `src/history.ts`: numeric-only `DailyRecord` history helpers, 365-day rolling retention, blocked-episode deduplication, and sanitized JSON/CSV export formatters.
 - `src/intent-session.ts`: session-scoped host acknowledgement for the purpose prompt (`IntentSession`).
+- `src/schedule.ts`: optional weekday/weekend limit overrides, strict same-day allowed windows (`HH:MM-HH:MM`), and next-open calculation.
 - `src/sites.ts`: domain normalization, `origins()`, `siteFor()`, `settingsPatch()`, `BlockReason`/`BlockDecision`, `maxVisits`, `intentBuckets`, `intentLabels`.
 - `src/badge.ts`: 4-char toolbar badge formatter (`formatBadge`) and semantic state colors (`badgeFor`, including `visit_limit` / `blocked`).
 - `src/tab-scope.ts`: session-scoped selected-tab registry (`TabScope`).
 - `src/worker.ts`: service worker queue, permission/content-script syncing, badge updates, popup/page/report message routing.
 - `src/content.ts`: standalone foreground observer (interaction + advancing visible `<video>`), 30s warning toast, purpose prompt, and draft-preserving block overlay.
-- `src/popup.ts` & `src/popup-client.ts`: macOS-native 344 px popup UI, auto-select current tab's site, collapsible `Limit`/`Options` grouped card, `Report ↗` footer link, 500 ms polling.
-- `src/report.ts`: standalone multi-day habit report page (`7 days` / `30 days`, site filter, plain HTML/CSS charts, site comparison, `Clear history`, numeric JSON/CSV export).
+- `src/popup.ts` & `src/popup-client.ts`: macOS-native 344 px popup UI, auto-select current tab's site, collapsible `Limit`/`Options` grouped card, compact pool chip, `Report ↗` footer link, 500 ms polling.
+- `src/report.ts`: standalone multi-day habit report page (`7 days` / `30 days`, weekday vs weekend summary, site filter, plain HTML/CSS charts, site comparison, groups & schedules editors, `Clear history`, numeric JSON/CSV export).
 - `public/`: `manifest.json`, `popup.html`, `popup.css`, `report.html`, `report.css`, and local hourglass PNG icons (`16–128 px`).
-- `tests/`: `activity.test.mjs`, `engine.test.mjs`, `history.test.mjs`, `browser/popup.test.mjs`.
+- `tests/`: `activity.test.mjs`, `engine.test.mjs`, `groups.test.mjs`, `history.test.mjs`, `schedule.test.mjs`, `browser/popup.test.mjs`.
 
 ## Common Customization Tasks
 
