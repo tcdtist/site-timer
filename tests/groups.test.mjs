@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { Engine, dayStart } from '../dist/engine.js';
 import {
   chargeGroup,
+  createGroupChargeTracker,
   endGroupVisit,
   groupBlockDecision,
   groupBreakMinutes,
@@ -220,4 +221,44 @@ test('group charging across reset boundary never leaks Day 1 ms into Day 2 or by
   assert.equal(charges[0].ms, 500);
   assert.equal(charges[0].startAt, midDay2);
   assert.equal(fbUsage.daily, 500);
+});
+
+test('group pool stays atomic across a member site reset within a single pulse', () => {
+  // Group resets at 00:00 with 700ms left in a 5-minute pool; member site resets at 06:00.
+  const site = { ...newSite('facebook.com'), limit: 'daily', daily: 30, reset: 6, method: 'focus' };
+  const group = { id: 'mid', name: 'Midnight', hosts: ['facebook.com'], dailyMinutes: 5, reset: 0 };
+  const groupDay = new Date(2026, 5, 2, 0, 0, 0).getTime();
+  const siteReset = new Date(2026, 5, 2, 6, 0, 0).getTime();
+  const prior = { [group.id]: { day: groupDay, activeMs: 5 * 60_000 - 700 } };
+
+  const engine = new Engine();
+  const charges = [];
+  const tracker = createGroupChargeTracker([group], prior, [site]);
+  let usage = { day: dayStart(siteReset - 500, 6), daily: 0, session: 0, cooldownUntil: 0 };
+
+  engine.sample(
+    site,
+    { source: 't:1', host: site.host, seq: 1, at: siteReset - 500, lastInput: 0, visible: true, playing: false, exempt: false, intentReady: true },
+    usage,
+  );
+  usage = engine.sample(
+    site,
+    { source: 't:1', host: site.host, seq: 2, at: siteReset + 500, lastInput: 0, visible: true, playing: false, exempt: false, intentReady: true },
+    usage,
+    slice => {
+      charges.push(slice);
+      tracker.onCharge(slice);
+    },
+    event => tracker.onVisit(event.at),
+    {
+      maxChargeAt: cursor => tracker.maxChargeAt(cursor),
+      extraResets: [group.reset],
+    },
+  );
+  const committed = tracker.commit(siteReset + 500, false);
+
+  assert.deepEqual(charges.map(c => c.ms), [500, 200]);
+  assert.equal(committed[group.id].activeMs, 5 * 60_000);
+  assert.equal(usage.daily, 200);
+  assert.equal(groupRemainingMs(group, committed[group.id], siteReset + 500), 0);
 });

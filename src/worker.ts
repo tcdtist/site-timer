@@ -2,15 +2,13 @@ import { reconcileActivity, recordActivity, type ActivityLog } from './activity-
 import { badgeFor, type SiteStatus } from './badge.js';
 import { Engine, blockDecision, dayStart, effectiveSite, maxGap, reconcile, remaining, type ChargeSlice, type Pulse, type Usage, type VisitEvent } from './engine.js';
 import {
-  chargeGroup,
-  endGroupVisit,
+  createGroupChargeTracker,
   groupBlockDecision,
   groupBreakMinutes,
   groupEffectiveLimits,
   groupRemainingMs,
   groupsForHost,
   reconcileGroup,
-  recordGroupVisit,
   removeHostFromGroups,
   sanitizeGroup,
   type GroupUsage,
@@ -499,22 +497,8 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
     const visitEvents: VisitEvent[] = [];
     const trackActivity = site.activityLog === true;
     const today = dayStart(now, site.reset);
-    const groupBreaks = new Map(matchingGroups.map(g => [g.id, groupBreakMinutes(g, state.sites)]));
-    // Evaluate group caps at each cursor (not only `now`) so Day 1 blocks cannot leak across reset boundaries
-    // and schedule-window closes still credit the valid slice before close.
-    const maxChargeAt = matchingGroups.length
-      ? (cursor: number) => {
-          let cap = Infinity;
-          for (const group of matchingGroups) {
-            const breakMin = groupBreaks.get(group.id) ?? 30;
-            const gu = reconcileGroup(group, state.groupUsage?.[group.id], cursor, breakMin);
-            const gb = groupBlockDecision(group, gu, cursor);
-            if (gb && gb.reason === 'group' && gb.until > cursor) return 0;
-            const rem = groupRemainingMs(group, gu, cursor);
-            if (rem < cap) cap = rem;
-          }
-          return cap;
-        }
+    const groupTracker = matchingGroups.length
+      ? createGroupChargeTracker(matchingGroups, state.groupUsage, state.sites)
       : undefined;
     let endedCooldown = false;
     usage = engine.sample(
@@ -526,10 +510,16 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
         exempt: msg.exempt === true, intentReady,
       },
       usage,
-      slice => charges.push(slice),
-      event => visitEvents.push(event),
+      slice => {
+        charges.push(slice);
+        groupTracker?.onCharge(slice);
+      },
+      event => {
+        visitEvents.push(event);
+        groupTracker?.onVisit(event.at);
+      },
       {
-        maxChargeAt,
+        maxChargeAt: groupTracker ? cursor => groupTracker.maxChargeAt(cursor) : undefined,
         extraResets: matchingGroups.map(g => g.reset),
         extraSchedules: matchingGroups.map(g => g.schedule),
         onCooldown: () => { endedCooldown = true; },
@@ -548,29 +538,8 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
         state.history[site.host] = hist;
         historyChanged = true;
       }
-      if (matchingGroups.length) {
-        state.groupUsage ??= {};
-        for (const group of matchingGroups) {
-          const breakMin = groupBreaks.get(group.id) ?? 30;
-          // Replay slices chronologically against the prior stored group usage before reconciling to `now`.
-          let gu: GroupUsage | undefined = state.groupUsage[group.id];
-          for (const slice of charges) {
-            gu = chargeGroup(group, gu, slice.ms, slice.endAt, breakMin);
-            // Synchronize ongoing site visits even when a group resets earlier than the site
-            // or was created mid-visit (no new site onVisit event fires in either case).
-            if (slice.ms > 0 && slice.visitActive && !gu.visitActive) {
-              gu = recordGroupVisit(group, gu, slice.endAt - 1, breakMin);
-            }
-          }
-          for (const event of visitEvents) {
-            gu = recordGroupVisit(group, gu, event.at, breakMin);
-          }
-          if (endedCooldown) {
-            const ended = endGroupVisit(gu);
-            if (ended) gu = ended;
-          }
-          state.groupUsage[group.id] = reconcileGroup(group, gu, now, breakMin);
-        }
+      if (groupTracker) {
+        state.groupUsage = { ...state.groupUsage, ...groupTracker.commit(now, endedCooldown) };
         groupChanged = true;
       }
     }

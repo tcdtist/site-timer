@@ -202,6 +202,64 @@ export function endGroupVisit(usage: GroupUsage | undefined): GroupUsage | undef
   return next;
 }
 
+// Track provisional group usage across a single Engine.sample() call so every cursor
+// observes slices and visits already credited earlier in the same pulse.
+export function createGroupChargeTracker(
+  groups: SiteGroup[],
+  groupUsage: Record<string, GroupUsage> | undefined,
+  sites: Array<{ host: string; cooldown: number }>,
+) {
+  const breaks = new Map(groups.map(g => [g.id, groupBreakMinutes(g, sites)]));
+  const provisional = new Map<string, GroupUsage | undefined>(
+    groups.map(g => [g.id, groupUsage?.[g.id]]),
+  );
+  return {
+    maxChargeAt(cursor: number): number {
+      let cap = Infinity;
+      for (const group of groups) {
+        const breakMin = breaks.get(group.id) ?? 30;
+        const gu = reconcileGroup(group, provisional.get(group.id), cursor, breakMin);
+        const gb = groupBlockDecision(group, gu, cursor);
+        if (gb && gb.reason === 'group' && gb.until > cursor) return 0;
+        const rem = groupRemainingMs(group, gu, cursor);
+        if (rem < cap) cap = rem;
+      }
+      return cap;
+    },
+    onCharge(slice: { ms: number; endAt: number; visitActive?: boolean }): void {
+      for (const group of groups) {
+        const breakMin = breaks.get(group.id) ?? 30;
+        let gu = chargeGroup(group, provisional.get(group.id), slice.ms, slice.endAt, breakMin);
+        // Synchronize ongoing site visits even when a group resets earlier than the site
+        // or was created mid-visit (no new site onVisit event fires in either case).
+        if (slice.ms > 0 && slice.visitActive && !gu.visitActive) {
+          gu = recordGroupVisit(group, gu, slice.endAt - 1, breakMin);
+        }
+        provisional.set(group.id, gu);
+      }
+    },
+    onVisit(at: number): void {
+      for (const group of groups) {
+        const breakMin = breaks.get(group.id) ?? 30;
+        provisional.set(group.id, recordGroupVisit(group, provisional.get(group.id), at, breakMin));
+      }
+    },
+    commit(now: number, endedCooldown: boolean): Record<string, GroupUsage> {
+      const out: Record<string, GroupUsage> = {};
+      for (const group of groups) {
+        const breakMin = breaks.get(group.id) ?? 30;
+        let gu = provisional.get(group.id);
+        if (endedCooldown) {
+          const ended = endGroupVisit(gu);
+          if (ended) gu = ended;
+        }
+        out[group.id] = reconcileGroup(group, gu, now, breakMin);
+      }
+      return out;
+    },
+  };
+}
+
 export function removeHostFromGroups(
   groups: SiteGroup[] | undefined,
   groupUsage: Record<string, GroupUsage> | undefined,
