@@ -58,15 +58,28 @@ for (const channel of channels) {
         await popup.getByRole('tab', { name: 'Facebook' }).press('ArrowRight');
         await popup.getByRole('tab', { name: 'YouTube', selected: true }).waitFor();
         await assertFits();
-        await popup.getByRole('tab', { name: 'YouTube' }).press('ArrowLeft');
+        await popup.getByRole('tab', { name: 'YouTube' }).press('ArrowRight');
+        await popup.getByRole('tab', { name: 'X', selected: true }).waitFor();
+        await assertFits();
+        await popup.getByRole('tab', { name: 'X' }).press('ArrowRight');
+        await popup.getByRole('tab', { name: 'Facebook', selected: true }).waitFor();
       }
+      const tabOrder = await popup.getByRole('tab').allTextContents();
+      assert.deepEqual(tabOrder.map(t => t.replace(/^[fX]/, '').trim() || t.trim()).length, 3);
+      assert.deepEqual(
+        await popup.locator('.site-tab').evaluateAll(els => els.map(el => el.getAttribute('title'))),
+        ['facebook.com', 'youtube.com', 'x.com'],
+      );
       assert.equal(await popup.locator('#limit-details').evaluate(el => el.open), false);
-      assert.equal(await popup.locator('#limit-summary-value').textContent(), '10m / 30m break');
+      assert.equal(await popup.locator('#limit-summary-value').textContent(), '10m · 15m/day · 3 visits');
+      assert.equal(await popup.locator('#visit-summary').textContent(), '0 of 3 visits today');
       await popup.locator('#limit-details > summary').press('Enter');
-      await popup.getByRole('button', { name: 'Both' }).press('Enter');
       await popup.getByRole('button', { name: 'Both', pressed: true }).waitFor();
-      assert.equal(await popup.locator('#limit-rows .setting-row').count(), 4);
-      assert.equal(await popup.locator('#limit-summary-value').textContent(), '10m · 60m/day');
+      assert.equal(await popup.locator('#limit-rows .setting-row').count(), 5);
+      await popup.getByRole('button', { name: 'Increase Daily visit cap' }).press('Enter');
+      await popup.waitForFunction(() => document.querySelector('#limit-summary-value')?.textContent === '10m · 15m/day · 4 visits');
+      await popup.getByRole('button', { name: 'Decrease Daily visit cap' }).press('Enter');
+      await popup.waitForFunction(() => document.querySelector('#limit-summary-value')?.textContent === '10m · 15m/day · 3 visits');
       await popup.locator('#advanced > summary').press('Enter');
       assert.equal(await popup.locator('#intent').evaluate(el => el.getBoundingClientRect().width), 14);
       await popup.locator('#intent').press('Space');
@@ -176,6 +189,9 @@ for (const channel of channels) {
       assert.deepEqual([...new Set(observed.map(([id]) => id))].sort(), [fbId, ytId].sort());
       assert.equal(observed.some(([id]) => [outFbId, outYtId].includes(id)), false);
       assert.deepEqual((await send('scope')).picks.map(pick => pick.id).sort(), [fbId, ytId].sort());
+      const scopeUsage = await worker.evaluate(async () => (await chrome.storage.local.get('timefence')).timefence?.usage ?? {});
+      assert.equal(scopeUsage['facebook.com']?.visits ?? 0, 0);
+      assert.equal(scopeUsage['youtube.com']?.visits ?? 0, 0);
 
       await send('unpick', { id: ytId });
       await yt.bringToFront();
@@ -225,10 +241,14 @@ for (const channel of channels) {
       popup.on('request', request => { if (/^https?:/.test(request.url())) popupHttp.push(request.url()); });
       const fb = popup.getByRole('tab', { name: 'Facebook' });
       const yt = popup.getByRole('tab', { name: 'YouTube' });
+      const xTab = popup.getByRole('tab', { name: 'X', exact: true });
       await fb.focus();
       await popup.keyboard.press('ArrowRight');
       assert.equal(await yt.getAttribute('aria-selected'), 'true');
-      assert.equal(await popup.locator('#timer').textContent(), '60:00');
+      assert.equal(await popup.locator('#timer').textContent(), '30:00');
+      await popup.keyboard.press('ArrowRight');
+      assert.equal(await xTab.getAttribute('aria-selected'), 'true');
+      assert.equal(await popup.locator('#limit-summary-value').textContent(), '10m · 15m/day · 2 visits');
       await fb.click();
       await popup.locator('#limit-details > summary').click();
       await popup.getByRole('button', { name: 'Decrease Session limit' }).click();
@@ -242,9 +262,9 @@ for (const channel of channels) {
         await popup.getByRole('button', { name: 'Add', exact: true }).click();
         await popup.getByRole('tab', { name }).waitFor();
       }
-      assert.equal(await popup.getByRole('tab').count(), 15);
+      assert.equal(await popup.getByRole('tab').count(), 16);
       await popup.getByRole('tab', { name: fixtures.at(-1) }).press('Alt+ArrowLeft');
-      await popup.waitForFunction(name => document.querySelectorAll('.site-tab')[13].title === name, fixtures.at(-1));
+      await popup.waitForFunction(name => document.querySelectorAll('.site-tab')[14].title === name, fixtures.at(-1));
       assert.ok(await popup.locator('#site-tabs').evaluate(el => el.scrollWidth > el.clientWidth));
       await popup.setViewportSize({ width: 320, height: 600 });
       await popup.emulateMedia({ colorScheme: 'dark' });
@@ -260,7 +280,7 @@ for (const channel of channels) {
       ({ context, popup, worker } = run);
       assert.equal(await popup.locator('#timer').textContent(), '05:00');
       assert.equal(await popup.locator('#method-select').inputValue(), 'focus');
-      assert.equal(await popup.locator('.site-tab').nth(13).getAttribute('title'), fixtures.at(-1));
+      assert.equal(await popup.locator('.site-tab').nth(14).getAttribute('title'), fixtures.at(-1));
 
       // Inspect real worker storage. Keep the fixture page local with request routing.
       const tab = await context.newPage();
@@ -375,10 +395,11 @@ for (const channel of channels) {
 
       // Keyboard Home/End and Pause-after visibility across counting methods.
       const fb = popup.getByRole('tab', { name: 'Facebook' });
+      const xTab = popup.getByRole('tab', { name: 'X', exact: true });
       const yt = popup.getByRole('tab', { name: 'YouTube' });
       await fb.focus();
       await popup.keyboard.press('End');
-      assert.equal(await yt.getAttribute('aria-selected'), 'true');
+      assert.equal(await xTab.getAttribute('aria-selected'), 'true');
       await popup.keyboard.press('Home');
       assert.equal(await fb.getAttribute('aria-selected'), 'true');
       await popup.locator('#advanced > summary').click();
@@ -393,16 +414,19 @@ for (const channel of channels) {
       // Unpin hides tab without removing limit; All sites can restore and remove.
       await yt.click();
       await popup.getByRole('button', { name: 'Unpin' }).click();
-      await popup.waitForFunction(() => document.querySelectorAll('.site-tab').length === 1);
+      await popup.waitForFunction(() => document.querySelectorAll('.site-tab').length === 2);
       await popup.getByRole('button', { name: 'All sites' }).click();
       await popup.getByRole('button', { name: 'Pin youtube.com' }).click();
-      await popup.waitForFunction(() => document.querySelectorAll('.site-tab').length === 2);
+      await popup.waitForFunction(() => document.querySelectorAll('.site-tab').length === 3);
 
-      // Remove YouTube via confirmation dialog.
+      // Remove YouTube and X via confirmation dialog.
       popup.once('dialog', d => d.accept());
       await popup.getByRole('button', { name: 'All sites' }).click();
       await popup.getByRole('button', { name: 'Remove youtube.com' }).click();
       await popup.waitForFunction(() => !document.querySelector('#all-sites')?.textContent?.includes('youtube.com'));
+      popup.once('dialog', d => d.accept());
+      await popup.getByRole('button', { name: 'Remove x.com' }).click();
+      await popup.waitForFunction(() => !document.querySelector('#all-sites')?.textContent?.includes('x.com'));
       await popup.getByRole('button', { name: 'Close' }).click();
       assert.equal(await popup.getByRole('tab').count(), 1);
       const saved = await worker.evaluate(async () => (await chrome.storage.local.get('timefence')).timefence);
@@ -489,6 +513,11 @@ for (const channel of channels) {
       const inputNode = await waitForNode(n => n.nodeName === 'INPUT' && attrOf(n, 'aria-label') === 'Custom reason');
       await cdp.send('DOM.focus', { nodeId: inputNode.nodeId });
       await intentPage.keyboard.type('secret-personal-note-xyz');
+      // Inspect the nudge pill in the same closed shadow modal before submitting.
+      const nudgeNode = await findNode(n => n.nodeName === 'P' && (attrOf(n, 'class') ?? '').includes('tf-nudge'));
+      assert.ok(nudgeNode, 'intent modal must display visit nudge pill');
+      const { outerHTML: nudgeHtml } = await cdp.send('DOM.getOuterHTML', { nodeId: nudgeNode.nodeId });
+      assert.match(nudgeHtml, /Visit 1 of 3 today · 2 left after this/);
       await intentPage.keyboard.press('Enter');
       await intentPage.waitForFunction(() => document.activeElement?.tagName !== 'DIV');
       const afterIntent = await worker.evaluate(async () => (await chrome.storage.local.get('timefence')).timefence);
@@ -604,8 +633,68 @@ for (const channel of channels) {
       await autoPopup.waitForFunction(() => !document.querySelector('#activity-log').checked);
       assert.equal(await autoPopup.locator('#open-activity').isVisible(), false);
 
-      await actTab.close();
-      await autoPopup.close();
+      // Exhausted visit cap (with daily minutes still remaining) blocks with draft-preserving
+      // Visit cap overlay, updates popup status, and keeps /messages accessible.
+      await worker.evaluate(async () => {
+        const { timefence } = await chrome.storage.local.get('timefence');
+        const now = new Date();
+        const reset = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 6, 0, 0, 0);
+        if (reset.getTime() > now.getTime()) reset.setDate(reset.getDate() - 1);
+        timefence.usage['facebook.com'] = {
+          day: reset.getTime(),
+          daily: 180_000,
+          session: 0,
+          cooldownUntil: 0,
+          visits: 3,
+        };
+        await chrome.storage.local.set({ timefence });
+      });
+      await context.close();
+      context = undefined;
+      const run2 = await open(profile, path, channel);
+      ({ context } = run2);
+      const visitPopup = run2.popup;
+      const visitWorker = run2.worker;
+      await visitPopup.getByText('Visit cap · resets 06:00').waitFor({ timeout: 5_000 });
+      await visitPopup.getByText('3 of 3 visits used today').waitFor({ timeout: 5_000 });
+
+      const cappedPage = await context.newPage();
+      await cappedPage.route('https://www.facebook.com/**', route => route.fulfill({
+        contentType: 'text/html',
+        body: '<textarea aria-label="Draft">Preserved visit draft</textarea>',
+      }));
+      await cappedPage.goto('https://www.facebook.com/feed');
+      await cappedPage.bringToFront();
+      const capCdp = await context.newCDPSession(cappedPage);
+      const findCapNode = async predicate => {
+        const { root } = await capCdp.send('DOM.getDocument', { depth: -1, pierce: true });
+        const stack = [root];
+        while (stack.length) {
+          const node = stack.pop();
+          if (predicate(node)) return node;
+          if (node.shadowRoots) stack.push(...node.shadowRoots);
+          if (node.children) stack.push(...node.children);
+        }
+      };
+      const capDeadline = Date.now() + 10_000;
+      let headingNode;
+      while (Date.now() < capDeadline) {
+        headingNode = await findCapNode(n => n.nodeName === 'H2' && (n.attributes ?? []).includes('tf-heading'));
+        if (headingNode) break;
+        await new Promise(r => setTimeout(r, 150));
+      }
+      assert.ok(headingNode, 'visit cap overlay heading must render');
+      const { outerHTML: headingHtml } = await capCdp.send('DOM.getOuterHTML', { nodeId: headingNode.nodeId });
+      assert.match(headingHtml, /All visits used today/);
+      assert.equal(await cappedPage.locator('textarea').inputValue(), 'Preserved visit draft');
+      await cappedPage.goto('https://www.facebook.com/messages/t/exempt');
+      await new Promise(r => setTimeout(r, 1_200));
+      assert.equal(await findCapNode(n => n.nodeName === 'H2' && (n.attributes ?? []).includes('tf-heading')), undefined);
+      const afterMessages = await visitWorker.evaluate(async () => (await chrome.storage.local.get('timefence')).timefence);
+      assert.equal(afterMessages.usage['facebook.com'].visits, 3);
+      await capCdp.detach();
+      await cappedPage.close();
+      await visitPopup.close();
     } finally {
       await context?.close();
       await rm(root, { recursive: true, force: true });

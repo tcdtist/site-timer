@@ -1,8 +1,8 @@
 import { reconcileActivity, recordActivity, type ActivityLog } from './activity-log.js';
 import { badgeFor, type SiteStatus } from './badge.js';
-import { Engine, blockUntil, dayStart, maxGap, reconcile, remaining, type ChargeSlice, type Pulse, type Usage } from './engine.js';
+import { Engine, blockDecision, blockUntil, dayStart, maxGap, reconcile, remaining, type ChargeSlice, type Pulse, type Usage } from './engine.js';
 import { IntentSession } from './intent-session.js';
-import { hostname, intentBuckets, minute, newSite, origins, settingsPatch, siteFor, warningMs, type IntentBucket, type IntentCounts, type Site } from './sites.js';
+import { hostname, intentBuckets, minute, newSite, origins, settingsPatch, siteFor, warningMs, type BlockDecision, type BlockReason, type IntentBucket, type IntentCounts, type Site } from './sites.js';
 import { domain, TabScope, type TrackingMode } from './tab-scope.js';
 
 type State = {
@@ -53,7 +53,7 @@ function enqueue<T>(job: () => Promise<T>) {
       await Promise.all([picks.load(), intents.load()]);
       await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
       const data = (await chrome.storage.local.get(storageKey))[storageKey] as State | undefined;
-      state = data ?? { sites: ['facebook.com', 'youtube.com'].map(newSite), usage: {} };
+      state = data ?? { sites: ['facebook.com', 'youtube.com', 'x.com'].map(newSite), usage: {} };
       await syncScripts(false);
     }
     return job();
@@ -85,10 +85,18 @@ function isPopupOpenForWindow(windowId: number) {
   return false;
 }
 
-function budgetTotalMs(site: Site, usage: Usage, blocked: number) {
-  if (blocked > 0) {
-    if (usage.cooldownUntil === blocked) return site.cooldown * minute;
-    return site.daily * minute;
+function statusForBlock(reason?: BlockReason): SiteStatus {
+  if (reason === 'cooldown') return 'cooldown';
+  if (reason === 'daily') return 'daily_limit';
+  if (reason === 'visit') return 'visit_limit';
+  return 'blocked';
+}
+
+function budgetTotalMs(site: Site, usage: Usage, decision: BlockDecision | undefined, now: number) {
+  if (decision) {
+    if (decision.reason === 'cooldown') return site.cooldown * minute;
+    if (decision.reason === 'daily') return site.daily * minute;
+    return Math.max(1, decision.until - dayStart(now, site.reset));
   }
   if (site.limit === 'session') return site.session * minute;
   if (site.limit === 'daily') return site.daily * minute;
@@ -104,22 +112,30 @@ function classifySite(
   activeTab: chrome.tabs.Tab | undefined,
   winFocused: boolean,
   idle: `${chrome.idle.IdleState}`,
-): { status: SiteStatus; blocked: number; left: number; totalMs: number; onCurrentTab: boolean } {
+): {
+  status: SiteStatus;
+  blocked: number;
+  blockReason?: BlockReason;
+  left: number;
+  totalMs: number;
+  onCurrentTab: boolean;
+} {
   const activeHost = hostFrom(activeTab?.url);
   const activeSite = activeHost ? siteFor(state.sites, activeHost) : undefined;
   const onCurrentTab = activeSite?.host === site.host;
   const exempt = onCurrentTab && isExemptUrl(activeTab?.url);
-  const blocked = blockUntil(site, usage, now);
+  const decision = blockDecision(site, usage, now);
+  const blocked = decision?.until ?? 0;
   const left = remaining(site, usage);
-  const totalMs = budgetTotalMs(site, usage, blocked);
+  const totalMs = budgetTotalMs(site, usage, decision, now);
 
   let status: SiteStatus;
   if (!granted.has(site.host)) {
     status = 'no_access';
   } else if (exempt) {
     status = 'exempt';
-  } else if (blocked > now) {
-    status = usage.cooldownUntil >= blocked ? 'cooldown' : 'daily_limit';
+  } else if (decision && blocked > now) {
+    status = statusForBlock(decision.reason);
   } else if (idle === 'locked') {
     status = 'locked';
   } else if (onCurrentTab && state.mode === 'tabs' &&
@@ -136,7 +152,7 @@ function classifySite(
   } else {
     status = 'counting';
   }
-  return { status, blocked, left, totalMs, onCurrentTab };
+  return { status, blocked, blockReason: decision && blocked > now ? decision.reason : undefined, left, totalMs, onCurrentTab };
 }
 
 async function applyTabBadge(
@@ -321,7 +337,11 @@ async function scopeView(msg: ScopeMessage) {
   };
 }
 
-const disabled = { enabled: false, blockUntil: 0, warningSeconds: 0, intent: false, intentReady: true, facebook: false, keepAlive: false, activity: false };
+const disabled = {
+  enabled: false, blockUntil: 0, blockReason: undefined, warningSeconds: 0,
+  intent: false, intentReady: true, facebook: false, keepAlive: false, activity: false,
+  visits: 0, maxVisits: 0, visitActive: false,
+};
 
 async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: number) {
   const tabId = sender.tab?.id;
@@ -348,6 +368,7 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
   let usage = state.usage[site.host];
   if (keepAlive && ticket === generation) {
     const wasActive = engine.active(site.host);
+    const beforeVisits = usage?.visits ?? 0;
     const before = JSON.stringify(usage);
     const charges: ChargeSlice[] = [];
     const trackActivity = site.activityLog === true;
@@ -378,7 +399,8 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
       dirtyUsage = true;
       const nowActive = engine.active(site.host);
       const nowBlocked = blockUntil(site, usage, now) > now;
-      if ((!wasActive && nowActive) || (wasActive && !nowActive) || nowBlocked ||
+      const visitCommitted = (usage.visits ?? 0) !== beforeVisits;
+      if ((!wasActive && nowActive) || (wasActive && !nowActive) || nowBlocked || visitCommitted ||
           now - lastPersistAt >= persistIntervalMs) {
         await persist();
       }
@@ -390,13 +412,15 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
   }
 
   usage = reconcile(site, usage && { ...usage }, now);
-  const siteBlocked = blockUntil(site, usage, now);
+  const decision = blockDecision(site, usage, now);
+  const siteBlocked = decision?.until ?? 0;
   if (siteBlocked > now) await intents.remove(site.host);
   const blocked = msg.exempt ? 0 : siteBlocked;
+  const blockReason = blocked > now ? decision?.reason : undefined;
   const left = remaining(site, usage);
   if (tab.active) {
     const status: SiteStatus = msg.exempt ? 'exempt'
-      : blocked > now ? (usage.cooldownUntil >= blocked ? 'cooldown' : 'daily_limit')
+      : blocked > now ? statusForBlock(blockReason)
       : idle === 'locked' ? 'locked'
       : winActive && engine.active(site.host) ? 'counting'
       : !winActive ? 'other_tab'
@@ -406,12 +430,15 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
     await applyTabBadge(tabId, tab.url, status, left, blocked, now);
   }
   return {
-    enabled: true, media: site.method === 'media', blockUntil: blocked,
+    enabled: true, media: site.method === 'media', blockUntil: blocked, blockReason,
     warningSeconds: !msg.exempt && !blocked && left <= warningMs ? Math.ceil(left / 1000) : 0,
     intent: site.intent, intentReady: intentReadyFor(site),
     facebook: host === 'facebook.com' || !!host?.endsWith('.facebook.com'),
     keepAlive,
     activity: site.activityLog === true,
+    visits: usage.visits ?? 0,
+    maxVisits: site.maxVisits ?? 0,
+    visitActive: usage.visitActive === true,
   };
 }
 
@@ -470,9 +497,13 @@ async function popup(msg: PopupMessage) {
     const todayLog = reconcileActivity(state.activity?.[site.host], dayStart(now, site.reset));
     return {
       ...site,
+      maxVisits: site.maxVisits ?? 0,
+      visits: usage.visits ?? 0,
+      visitActive: usage.visitActive === true,
       granted: granted.has(site.host),
       remaining: info.left,
       blockUntil: info.blocked,
+      blockReason: info.blockReason,
       active: info.status === 'counting',
       status: info.status,
       totalMs: info.totalMs,

@@ -2,6 +2,8 @@ export type SiteStatus =
   | 'no_access'
   | 'cooldown'
   | 'daily_limit'
+  | 'visit_limit'
+  | 'blocked'
   | 'exempt'
   | 'unselected_tab'
   | 'counting'
@@ -42,7 +44,7 @@ export function badgeFor(
 ): BadgeAppearance {
   if (status === 'no_access') return { text: 'OFF', color: COLORS.warning };
   if (status === 'exempt') return { text: 'MSG', color: COLORS.paused };
-  if (status === 'cooldown' || status === 'daily_limit') {
+  if (status === 'cooldown' || status === 'daily_limit' || status === 'visit_limit' || status === 'blocked') {
     return { text: formatBadge(blockLeftMs), color: COLORS.blocked };
   }
   if (status === 'counting') {

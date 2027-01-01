@@ -1,5 +1,7 @@
 export type Limit = 'session' | 'daily' | 'both';
 export type Method = 'interaction' | 'media' | 'focus';
+export type BlockReason = 'cooldown' | 'daily' | 'visit' | 'group' | 'schedule';
+export type BlockDecision = { until: number; reason: BlockReason };
 export const intentBuckets = ['notifications', 'ai_news', 'posting', 'work', 'quick_check', 'custom', 'skip'] as const;
 export type IntentBucket = (typeof intentBuckets)[number];
 export type IntentCounts = Partial<Record<IntentBucket, number>>;
@@ -21,6 +23,7 @@ export type Site = {
   cooldown: number;
   daily: number;
   reset: number;
+  maxVisits?: number;
   method: Method;
   idle: number;
   intent: boolean;
@@ -29,12 +32,34 @@ export type Site = {
 
 export const minute = 60_000;
 export const warningMs = 30_000;
+export const visitGraceMs = 10_000;
 
 export function newSite(host: string): Site {
+  if (host === 'facebook.com') {
+    return {
+      host, pinned: true, limit: 'both',
+      session: 10, cooldown: 30, daily: 15, reset: 6, maxVisits: 3,
+      method: 'interaction', idle: 90, intent: false, activityLog: false,
+    };
+  }
+  if (host === 'youtube.com') {
+    return {
+      host, pinned: true, limit: 'daily',
+      session: 10, cooldown: 30, daily: 30, reset: 6, maxVisits: 0,
+      method: 'media', idle: 90, intent: false, activityLog: false,
+    };
+  }
+  if (host === 'x.com') {
+    return {
+      host, pinned: true, limit: 'both',
+      session: 10, cooldown: 30, daily: 15, reset: 6, maxVisits: 2,
+      method: 'interaction', idle: 90, intent: false, activityLog: false,
+    };
+  }
   return {
-    host, pinned: true, limit: host === 'youtube.com' ? 'daily' : 'session',
-    session: 10, cooldown: 30, daily: 60, reset: 6,
-    method: host === 'youtube.com' ? 'media' : 'interaction', idle: 90, intent: false, activityLog: false,
+    host, pinned: true, limit: 'session',
+    session: 10, cooldown: 30, daily: 60, reset: 6, maxVisits: 0,
+    method: 'interaction', idle: 90, intent: false, activityLog: false,
   };
 }
 
@@ -70,7 +95,7 @@ export function settingsPatch(site: Site, patch: Partial<Site>): Site {
   if (patch.limit && limits.includes(patch.limit)) next.limit = patch.limit;
   if (patch.method && methods.includes(patch.method)) next.method = patch.method;
   for (const [key, min, max] of [
-    ['session', 5, 240], ['cooldown', 5, 240], ['daily', 5, 480], ['reset', 0, 23], ['idle', 30, 180],
+    ['session', 5, 240], ['cooldown', 5, 240], ['daily', 5, 480], ['reset', 0, 23], ['idle', 30, 180], ['maxVisits', 0, 50],
   ] as const) {
     const value = patch[key];
     if (typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max) next[key] = value;

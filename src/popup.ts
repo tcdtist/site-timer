@@ -14,7 +14,7 @@ if (isToolbarPopup) {
   } catch { /* Ignore disconnect during teardown. */ }
 }
 
-type NumericKey = 'session' | 'cooldown' | 'daily' | 'reset';
+type NumericKey = 'session' | 'cooldown' | 'daily' | 'reset' | 'maxVisits';
 type ScopeView = {
   mode: 'sites' | 'tabs';
   picks: Array<{ id: number; host: string }>;
@@ -30,7 +30,8 @@ let scopePending = 0;
 let scopeWriting = false;
 let scope: ScopeView | undefined;
 
-const labelFor = (host: string) => host === 'facebook.com' ? 'Facebook' : host === 'youtube.com' ? 'YouTube' : host;
+const labelFor = (host: string) =>
+  host === 'facebook.com' ? 'Facebook' : host === 'youtube.com' ? 'YouTube' : host === 'x.com' ? 'X' : host;
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const tabs = byId<HTMLDivElement>('site-tabs');
 const dialog = byId<HTMLDialogElement>('site-dialog');
@@ -133,6 +134,7 @@ function renderTabs() {
     mark.setAttribute('aria-hidden', 'true');
     if (site.host === 'facebook.com') { mark.classList.add('facebook'); mark.textContent = 'f'; }
     else if (site.host === 'youtube.com') mark.classList.add('youtube');
+    else if (site.host === 'x.com') { mark.classList.add('x'); mark.textContent = 'X'; }
     else mark.textContent = nameText[0].toUpperCase();
     const name = document.createElement('span');
     name.className = 'site-name';
@@ -156,18 +158,23 @@ function row(site: Site, label: string, key: NumericKey, min: number, max: numbe
   text.textContent = label;
   const stepper = document.createElement('div');
   stepper.className = 'stepper';
+  const currentVal = key === 'maxVisits' ? (site.maxVisits ?? 0) : site[key];
   const value = document.createElement('output');
   value.setAttribute('aria-label', label);
-  value.textContent = key === 'reset' ? String(site[key]).padStart(2, '0') + ':00' : site[key] + ' min';
+  value.textContent = key === 'reset'
+    ? String(currentVal).padStart(2, '0') + ':00'
+    : key === 'maxVisits'
+      ? (currentVal > 0 ? `${currentVal} ${currentVal === 1 ? 'visit' : 'visits'}` : 'Off')
+      : currentVal + ' min';
   const change = (delta: number) => void update(site, {
-    [key]: Math.min(max, Math.max(min, site[key] + delta)),
+    [key]: Math.min(max, Math.max(min, currentVal + delta)),
   }, () => document.getElementById('step-' + key + '-' + (delta > 0 ? 'up' : 'down'))?.focus());
   const down = btn('Decrease ' + label, '−', () => change(-step));
   down.id = 'step-' + key + '-down';
-  down.disabled = site[key] <= min;
+  down.disabled = currentVal <= min;
   const up = btn('Increase ' + label, '+', () => change(step));
   up.id = 'step-' + key + '-up';
-  up.disabled = site[key] >= max;
+  up.disabled = currentVal >= max;
   stepper.append(down, value, up);
   el.append(text, stepper);
   return el;
@@ -180,12 +187,22 @@ function statusCopy(site: SiteView, blockedMs: number): { state: string; text: s
   if (site.status === 'exempt') {
     return { state: 'paused', text: 'Exempt route (Messages)' };
   }
-  if (blockedMs > 0 || site.status === 'cooldown' || site.status === 'daily_limit') {
-    const isCooldown = site.status === 'cooldown';
-    return {
-      state: isCooldown ? 'cooldown' : 'daily_limit',
-      text: isCooldown ? 'On cooldown until unlocked' : `Daily limit · resets ${String(site.reset).padStart(2, '0')}:00`,
-    };
+  if (blockedMs > 0 || site.status === 'cooldown' || site.status === 'daily_limit' ||
+      site.status === 'visit_limit' || site.status === 'blocked') {
+    const reset = String(site.reset).padStart(2, '0') + ':00';
+    if (site.status === 'cooldown' || site.blockReason === 'cooldown') {
+      return { state: 'cooldown', text: 'On cooldown until unlocked' };
+    }
+    if (site.status === 'visit_limit' || site.blockReason === 'visit') {
+      return { state: 'visit_limit', text: `Visit cap · resets ${reset}` };
+    }
+    if (site.blockReason === 'group') {
+      return { state: 'blocked', text: `Group limit · resets ${reset}` };
+    }
+    if (site.blockReason === 'schedule') {
+      return { state: 'blocked', text: 'Outside allowed window' };
+    }
+    return { state: 'daily_limit', text: `Daily limit · resets ${reset}` };
   }
   if (site.status === 'unselected_tab') {
     return { state: 'unselected_tab', text: 'This tab is not tracked' };
@@ -213,15 +230,40 @@ function renderPickAction(site: SiteView) {
   pickTab.textContent = picked ? 'Untrack tab' : 'Track this tab';
 }
 
+function visitSummaryText(site: SiteView) {
+  const visits = site.visits ?? 0;
+  const maxVisits = site.maxVisits ?? 0;
+  if (maxVisits > 0) {
+    if (site.blockReason === 'visit' || (!site.visitActive && visits >= maxVisits)) {
+      return `${visits} of ${maxVisits} ${maxVisits === 1 ? 'visit' : 'visits'} used today`;
+    }
+    if (site.visitActive) {
+      const left = Math.max(0, maxVisits - visits);
+      return left === 0
+        ? `Visit ${visits} of ${maxVisits} today · Final visit`
+        : `Visit ${visits} of ${maxVisits} today · ${left} left`;
+    }
+    return `${visits} of ${maxVisits} ${maxVisits === 1 ? 'visit' : 'visits'} today`;
+  }
+  if (site.visitActive) return `Visit ${visits} today`;
+  return `${visits} ${visits === 1 ? 'visit' : 'visits'} today`;
+}
+
 function renderTimer(site: SiteView) {
   const blocked = Math.max(0, site.blockUntil - Date.now());
   const displayMs = blocked || site.remaining;
   const seconds = Math.ceil(displayMs / 1000);
-  const duration = String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
+  const hrs = Math.floor(seconds / 3600);
+  const mins = Math.floor((seconds % 3600) / 60);
+  const secs = seconds % 60;
+  const duration = hrs > 0
+    ? `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+    : `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   const info = statusCopy(site, blocked);
 
   byId('timer').textContent = site.granted ? duration : '—';
   byId('timer-caption').textContent = info.text;
+  byId('visit-summary').textContent = visitSummaryText(site);
   byId('summary-card').dataset.state = info.state;
   byId('this-tab-chip').hidden = !site.onCurrentTab;
   byId('enable').hidden = site.granted;
@@ -248,9 +290,11 @@ function renderTimer(site: SiteView) {
 
 function limitSummaryText(site: Site) {
   const reset = String(site.reset).padStart(2, '0') + ':00';
-  if (site.limit === 'session') return `${site.session}m / ${site.cooldown}m break`;
-  if (site.limit === 'daily') return `${site.daily}m/day · ${reset}`;
-  return `${site.session}m · ${site.daily}m/day`;
+  const maxVisits = site.maxVisits ?? 0;
+  const visitSuffix = maxVisits > 0 ? ` · ${maxVisits} ${maxVisits === 1 ? 'visit' : 'visits'}` : '';
+  if (site.limit === 'session') return `${site.session}m / ${site.cooldown}m break${visitSuffix}`;
+  if (site.limit === 'daily') return `${site.daily}m/day · ${reset}${visitSuffix}`;
+  return `${site.session}m · ${site.daily}m/day${visitSuffix}`;
 }
 
 function renderIntentStats(site: SiteView) {
@@ -362,6 +406,7 @@ function renderPanel() {
   rows.replaceChildren();
   if (site.limit !== 'daily') rows.append(row(site, 'Session limit', 'session', 5, 240), row(site, 'Cooldown', 'cooldown', 5, 240));
   if (site.limit !== 'session') rows.append(row(site, 'Daily limit', 'daily', 5, 480), row(site, 'Reset time', 'reset', 0, 23, 1));
+  rows.append(row(site, 'Daily visit cap', 'maxVisits', 0, 50, 1));
   method.value = site.method;
   idle.value = String(site.idle);
   byId('idle-row').hidden = site.method !== 'interaction';
