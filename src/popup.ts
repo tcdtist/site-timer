@@ -197,7 +197,8 @@ function statusCopy(site: SiteView, blockedMs: number): { state: string; text: s
       return { state: 'visit_limit', text: `Visit cap · resets ${reset}` };
     }
     if (site.blockReason === 'group') {
-      return { state: 'blocked', text: `Group limit · resets ${reset}` };
+      const groupReset = site.blockUntil > 0 ? formatClock(site.blockUntil) : reset;
+      return { state: 'blocked', text: `Group limit · resets ${groupReset}` };
     }
     if (site.blockReason === 'schedule') {
       return { state: 'blocked', text: site.opensLabel ? `Opens at ${site.opensLabel}` : 'Outside allowed window' };

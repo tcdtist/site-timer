@@ -165,6 +165,8 @@ function resetGroupForm() {
   byId<HTMLInputElement>('group-windows').value = '';
   byId('group-error').textContent = '';
   byId('group-cancel-btn').hidden = true;
+  const nested = document.querySelector<HTMLDetailsElement>('#group-form .nested-details');
+  if (nested) nested.open = false;
   renderGroupHostChecks(new Set(data?.sites.map(s => s.host) ?? []));
 }
 
@@ -205,6 +207,8 @@ function populateGroupForm(group: ReportGroup) {
   byId<HTMLInputElement>('group-windows').value = formatWindowsText(group.schedule?.windows);
   byId('group-error').textContent = '';
   byId('group-cancel-btn').hidden = false;
+  const nested = document.querySelector<HTMLDetailsElement>('#group-form .nested-details');
+  if (nested) nested.open = Boolean(group.schedule);
   renderGroupHostChecks(new Set(group.hosts));
 }
 
@@ -320,6 +324,7 @@ function renderSchedules() {
 
     const body = document.createElement('div');
     body.className = 'schedule-body';
+    body.hidden = !toggle.checked;
     const grid = document.createElement('div');
     grid.className = 'form-grid';
 
@@ -364,11 +369,24 @@ function renderSchedules() {
     actions.className = 'form-actions';
     const save = document.createElement('button');
     save.type = 'submit';
-    save.className = 'btn primary';
+    save.className = toggle.checked ? 'btn primary' : 'btn';
     save.textContent = `Save ${labelFor(site.host)}`;
     const saved = document.createElement('span');
     saved.className = 'inline-saved';
     actions.append(save, saved);
+
+    // Reveal controls when enabling, and persist turning off directly via a compact header button.
+    const quickSave = document.createElement('button');
+    quickSave.type = 'submit';
+    quickSave.className = 'btn';
+    quickSave.textContent = 'Save';
+    quickSave.hidden = true;
+    head.append(quickSave);
+    toggle.addEventListener('change', () => {
+      body.hidden = !toggle.checked;
+      save.className = toggle.checked ? 'btn primary' : 'btn';
+      quickSave.hidden = toggle.checked || !site.schedule?.enabled;
+    });
 
     body.append(grid, winLabel, err, actions);
     card.append(head, body);
@@ -750,18 +768,21 @@ byId('group-form').addEventListener('submit', async event => {
     errEl.textContent = 'Enter a group name and select at least one tracked site.';
     return;
   }
-  const daily = Number(byId<HTMLInputElement>('group-daily').value);
-  if (!Number.isInteger(daily) || (daily !== 0 && (daily < 5 || daily > 480))) {
+  const dailyRaw = byId<HTMLInputElement>('group-daily').value.trim();
+  const daily = Number(dailyRaw);
+  if (!dailyRaw || !Number.isInteger(daily) || (daily !== 0 && (daily < 5 || daily > 480))) {
     errEl.textContent = 'Daily limit must be 0 (off) or between 5 and 480 minutes.';
     return;
   }
-  const visits = Number(byId<HTMLInputElement>('group-visits').value);
-  if (!Number.isInteger(visits) || visits < 0 || visits > 100) {
+  const visitsRaw = byId<HTMLInputElement>('group-visits').value.trim();
+  const visits = Number(visitsRaw);
+  if (!visitsRaw || !Number.isInteger(visits) || visits < 0 || visits > 100) {
     errEl.textContent = 'Visit cap must be between 0 and 100.';
     return;
   }
-  const reset = Number(byId<HTMLInputElement>('group-reset').value);
-  if (!Number.isInteger(reset) || reset < 0 || reset > 23) {
+  const resetRaw = byId<HTMLInputElement>('group-reset').value.trim();
+  const reset = Number(resetRaw);
+  if (!resetRaw || !Number.isInteger(reset) || reset < 0 || reset > 23) {
     errEl.textContent = 'Reset hour must be between 0 and 23.';
     return;
   }

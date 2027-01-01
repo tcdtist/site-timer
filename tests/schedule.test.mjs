@@ -120,3 +120,56 @@ test('window blocking never consumes visits, preserves active cooldown, and stop
   assert.equal(u2.daily, 500);
   assert.equal(remaining(site, u2, straddleStart), 10 * 60_000 - 500);
 });
+
+test('window wholly inside a DST spring-forward gap is skipped for the next reachable opening', () => {
+  const old = process.env.TZ;
+  try {
+    process.env.TZ = 'America/New_York';
+    // On March 8, 2026 in America/New_York, 02:00-03:00 springs forward (0ms duration).
+    const rule = { enabled: true, windows: [{ start: '02:00', end: '03:00' }] };
+    const beforeGap = new Date(2026, 2, 8, 1, 59, 0).getTime();
+    const nextRealOpen = new Date(2026, 2, 9, 2, 0, 0).getTime();
+    assert.deepEqual(scheduleBlockDecision(rule, beforeGap), {
+      until: nextRealOpen,
+      opensLabel: '02:00',
+    });
+  } finally {
+    if (old === undefined) delete process.env.TZ;
+    else process.env.TZ = old;
+  }
+});
+
+test('group-level schedule windows credit straddling slices on both window open and close', () => {
+  const groupSchedule = { enabled: true, windows: [{ start: '12:00', end: '13:30' }] };
+  const site = { ...newSite('youtube.com'), limit: 'daily', daily: 60, method: 'focus' };
+
+  // Straddling window open: 11:59:59.500 -> 12:00:00.500 credits exact 500ms.
+  const openStart = new Date(2026, 5, 1, 11, 59, 59, 500).getTime();
+  const engine1 = new Engine();
+  let u1 = { day: dayStart(openStart, 6), daily: 0, session: 0, cooldownUntil: 0 };
+  engine1.sample(site, { source: 't:1', host: site.host, seq: 1, at: openStart, lastInput: 0, visible: true, playing: false, exempt: false, intentReady: true }, u1);
+  u1 = engine1.sample(
+    site,
+    { source: 't:1', host: site.host, seq: 2, at: openStart + 1_000, lastInput: 0, visible: true, playing: false, exempt: false, intentReady: true },
+    u1,
+    undefined,
+    undefined,
+    { extraSchedules: [groupSchedule] },
+  );
+  assert.equal(u1.daily, 500);
+
+  // Straddling window close: 13:29:59.500 -> 13:30:00.500 credits exact 500ms.
+  const closeStart = new Date(2026, 5, 1, 13, 29, 59, 500).getTime();
+  const engine2 = new Engine();
+  let u2 = { day: dayStart(closeStart, 6), daily: 0, session: 0, cooldownUntil: 0 };
+  engine2.sample(site, { source: 't:2', host: site.host, seq: 1, at: closeStart, lastInput: 0, visible: true, playing: false, exempt: false, intentReady: true }, u2);
+  u2 = engine2.sample(
+    site,
+    { source: 't:2', host: site.host, seq: 2, at: closeStart + 1_000, lastInput: 0, visible: true, playing: false, exempt: false, intentReady: true },
+    u2,
+    undefined,
+    undefined,
+    { extraSchedules: [groupSchedule] },
+  );
+  assert.equal(u2.daily, 500);
+});

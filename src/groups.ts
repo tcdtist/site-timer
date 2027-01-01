@@ -147,6 +147,16 @@ export function groupBlockDecision(
   return;
 }
 
+export function groupBreakMinutes(group: SiteGroup, sites: Array<{ host: string; cooldown: number }>): number {
+  let maxCooldown = 0;
+  for (const site of sites) {
+    if (group.hosts.includes(site.host) && site.cooldown > maxCooldown) {
+      maxCooldown = site.cooldown;
+    }
+  }
+  return maxCooldown || 30;
+}
+
 export function chargeGroup(
   group: SiteGroup,
   usage: GroupUsage | undefined,
@@ -154,9 +164,12 @@ export function chargeGroup(
   endAt: number,
   breakMinutes = 30,
 ): GroupUsage {
-  const day = dayStart(Math.max(0, endAt - 1), group.reset);
-  const next = reconcileGroup(group, usage, endAt, breakMinutes);
-  if (next.day < day) next.day = day;
+  const sliceAt = Math.max(0, endAt - 1);
+  const sliceDay = dayStart(sliceAt, group.reset);
+  const next = reconcileGroup(group, usage, sliceAt, breakMinutes);
+  // Ignore slices older than the current reconciled reset day so pre-reset ms never leak forward.
+  if (sliceDay < next.day) return next;
+  if (next.day < sliceDay) next.day = sliceDay;
   if (ms > 0) {
     next.activeMs += Math.round(ms);
     next.lastActiveAt = endAt;

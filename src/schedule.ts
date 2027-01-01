@@ -175,19 +175,31 @@ export function scheduleBlockDecision(
   for (const w of parsed) {
     const startMs = atLocalMinute(today, w.start);
     const endMs = atLocalMinute(today, w.end);
+    // Skip windows collapsed to zero length by a DST spring-forward gap.
+    if (endMs <= startMs) continue;
     if (now >= startMs && now < endMs) return;
   }
 
   for (const w of parsed) {
     const startMs = atLocalMinute(today, w.start);
+    const endMs = atLocalMinute(today, w.end);
+    if (endMs <= startMs) continue;
     if (startMs > now) {
       return { until: startMs, opensLabel: formatClockLabel(startMs) };
     }
   }
 
-  const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
-  const nextStartMs = atLocalMinute(tomorrow, parsed[0].start);
-  return { until: nextStartMs, opensLabel: formatClockLabel(nextStartMs) };
+  // Scan ahead across subsequent local days so a DST gap never advertises an unreachable opening.
+  for (let dayOffset = 1; dayOffset <= 7; dayOffset++) {
+    const nextDate = new Date(today.getFullYear(), today.getMonth(), today.getDate() + dayOffset);
+    for (const w of parsed) {
+      const startMs = atLocalMinute(nextDate, w.start);
+      const endMs = atLocalMinute(nextDate, w.end);
+      if (endMs <= startMs) continue;
+      return { until: startMs, opensLabel: formatClockLabel(startMs) };
+    }
+  }
+  return;
 }
 
 export function currentWindowEnd(rule: ScheduleRule | undefined, now: number): number | undefined {
@@ -201,6 +213,7 @@ export function currentWindowEnd(rule: ScheduleRule | undefined, now: number): n
   for (const w of parsed) {
     const startMs = atLocalMinute(today, w.start);
     const endMs = atLocalMinute(today, w.end);
+    if (endMs <= startMs) continue;
     if (now >= startMs && now < endMs) {
       if (activeEnd === undefined || endMs > activeEnd) activeEnd = endMs;
     }

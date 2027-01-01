@@ -5,6 +5,7 @@ import {
   chargeGroup,
   endGroupVisit,
   groupBlockDecision,
+  groupBreakMinutes,
   groupEffectiveLimits,
   groupRemainingMs,
   groupsForHost,
@@ -169,7 +170,8 @@ function combinedStateFor(site: Site, usage: Usage, now: number): {
   let pool: { name: string; remainingMs: number; dailyMs: number } | undefined;
 
   for (const group of matchingGroups) {
-    const gu = reconcileGroup(group, state.groupUsage?.[group.id], now, site.cooldown);
+    const breakMin = groupBreakMinutes(group, state.sites);
+    const gu = reconcileGroup(group, state.groupUsage?.[group.id], now, breakMin);
     decisions.push(groupBlockDecision(group, gu, now));
     const rem = groupRemainingMs(group, gu, now);
     if (rem < groupLeftMs) groupLeftMs = rem;
@@ -194,18 +196,19 @@ function budgetTotalMs(
   pool: { name: string; remainingMs: number; dailyMs: number } | undefined,
   now: number,
 ) {
+  const activeSite = effectiveSite(site, now);
   if (decision) {
-    if (decision.reason === 'cooldown') return site.cooldown * minute;
-    if (decision.reason === 'daily') return site.daily * minute;
+    if (decision.reason === 'cooldown') return activeSite.cooldown * minute;
+    if (decision.reason === 'daily') return activeSite.daily * minute;
     if (decision.reason === 'group' && pool) return pool.dailyMs;
-    return Math.max(1, decision.until - dayStart(now, site.reset));
+    return Math.max(1, decision.until - dayStart(now, activeSite.reset));
   }
-  if (pool && pool.remainingMs < remaining(site, usage, now)) return pool.dailyMs;
-  if (site.limit === 'session') return site.session * minute;
-  if (site.limit === 'daily') return site.daily * minute;
-  const sessionLeft = site.session * minute - usage.session;
-  const dailyLeft = site.daily * minute - usage.daily;
-  return sessionLeft <= dailyLeft ? site.session * minute : site.daily * minute;
+  if (pool && pool.remainingMs < remaining(activeSite, usage)) return pool.dailyMs;
+  if (activeSite.limit === 'session') return activeSite.session * minute;
+  if (activeSite.limit === 'daily') return activeSite.daily * minute;
+  const sessionLeft = activeSite.session * minute - usage.session;
+  const dailyLeft = activeSite.daily * minute - usage.daily;
+  return sessionLeft <= dailyLeft ? activeSite.session * minute : activeSite.daily * minute;
 }
 
 function classifySite(
@@ -496,16 +499,23 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
     const visitEvents: VisitEvent[] = [];
     const trackActivity = site.activityLog === true;
     const today = dayStart(now, site.reset);
-    let maxChargeMs = Infinity;
-    let groupBlockedBefore = false;
-    for (const group of matchingGroups) {
-      const gu = reconcileGroup(group, state.groupUsage?.[group.id], now, site.cooldown);
-      const gb = groupBlockDecision(group, gu, now);
-      if (gb && gb.until > now) groupBlockedBefore = true;
-      const rem = groupRemainingMs(group, gu, now);
-      if (rem < maxChargeMs) maxChargeMs = rem;
-    }
-    if (groupBlockedBefore) maxChargeMs = 0;
+    const groupBreaks = new Map(matchingGroups.map(g => [g.id, groupBreakMinutes(g, state.sites)]));
+    // Evaluate group caps at each cursor (not only `now`) so Day 1 blocks cannot leak across reset boundaries
+    // and schedule-window closes still credit the valid slice before close.
+    const maxChargeAt = matchingGroups.length
+      ? (cursor: number) => {
+          let cap = Infinity;
+          for (const group of matchingGroups) {
+            const breakMin = groupBreaks.get(group.id) ?? 30;
+            const gu = reconcileGroup(group, state.groupUsage?.[group.id], cursor, breakMin);
+            const gb = groupBlockDecision(group, gu, cursor);
+            if (gb && gb.reason === 'group' && gb.until > cursor) return 0;
+            const rem = groupRemainingMs(group, gu, cursor);
+            if (rem < cap) cap = rem;
+          }
+          return cap;
+        }
+      : undefined;
     let endedCooldown = false;
     usage = engine.sample(
       site,
@@ -519,7 +529,8 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
       slice => charges.push(slice),
       event => visitEvents.push(event),
       {
-        maxChargeMs,
+        maxChargeAt,
+        extraResets: matchingGroups.map(g => g.reset),
         extraSchedules: matchingGroups.map(g => g.schedule),
         onCooldown: () => { endedCooldown = true; },
       },
@@ -540,18 +551,25 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
       if (matchingGroups.length) {
         state.groupUsage ??= {};
         for (const group of matchingGroups) {
-          let gu = reconcileGroup(group, state.groupUsage[group.id], now, site.cooldown);
+          const breakMin = groupBreaks.get(group.id) ?? 30;
+          // Replay slices chronologically against the prior stored group usage before reconciling to `now`.
+          let gu: GroupUsage | undefined = state.groupUsage[group.id];
           for (const slice of charges) {
-            gu = chargeGroup(group, gu, slice.ms, slice.endAt, site.cooldown);
+            gu = chargeGroup(group, gu, slice.ms, slice.endAt, breakMin);
+            // Synchronize ongoing site visits even when a group resets earlier than the site
+            // or was created mid-visit (no new site onVisit event fires in either case).
+            if (slice.ms > 0 && slice.visitActive && !gu.visitActive) {
+              gu = recordGroupVisit(group, gu, slice.endAt - 1, breakMin);
+            }
           }
           for (const event of visitEvents) {
-            gu = recordGroupVisit(group, gu, event.at, site.cooldown);
+            gu = recordGroupVisit(group, gu, event.at, breakMin);
           }
           if (endedCooldown) {
             const ended = endGroupVisit(gu);
             if (ended) gu = ended;
           }
-          state.groupUsage[group.id] = gu;
+          state.groupUsage[group.id] = reconcileGroup(group, gu, now, breakMin);
         }
         groupChanged = true;
       }
@@ -805,7 +823,7 @@ async function reportView(msg: ReportMessage) {
   const resetDays: Record<string, number> = {};
   for (const site of state.sites) resetDays[site.host] = dayStart(now, site.reset);
   const groups = (state.groups ?? []).map(group => {
-    const gu = reconcileGroup(group, state.groupUsage?.[group.id], now);
+    const gu = reconcileGroup(group, state.groupUsage?.[group.id], now, groupBreakMinutes(group, state.sites));
     const { dailyMinutes, maxVisits } = groupEffectiveLimits(group, dayStart(now, group.reset));
     const rem = groupRemainingMs(group, gu, now);
     return {

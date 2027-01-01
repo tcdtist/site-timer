@@ -16,7 +16,7 @@ export type Pulse = {
   type: 'pulse'; seq: number; at: number; visible: boolean; lastInput: number;
   playing: boolean; exempt: boolean; intentReady: boolean; title?: string;
 };
-export type ChargeSlice = { day: number; ms: number; startAt: number; endAt: number };
+export type ChargeSlice = { day: number; ms: number; startAt: number; endAt: number; visitActive?: boolean };
 export type VisitEvent = { day: number; at: number };
 type Sample = Pulse & { source: string; host: string };
 
@@ -138,7 +138,13 @@ export class Engine {
     existing?: Usage,
     onCharge?: (slice: ChargeSlice) => void,
     onVisit?: (event: VisitEvent) => void,
-    options?: { maxChargeMs?: number; extraSchedules?: Array<ScheduleRule | undefined>; onCooldown?: () => void },
+    options?: {
+      maxChargeMs?: number;
+      maxChargeAt?: (cursor: number) => number;
+      extraResets?: number[];
+      extraSchedules?: Array<ScheduleRule | undefined>;
+      onCooldown?: () => void;
+    },
   ): Usage {
     const previous = this.previous;
     if (previous?.source === current.source && current.seq <= previous.seq && current.at >= previous.at - maxGap) {
@@ -164,10 +170,14 @@ export class Engine {
     let cursor = previous.at;
     let budgetCap = options?.maxChargeMs ?? Infinity;
     const allSchedules = [site.schedule, ...(options?.extraSchedules ?? [])];
+    const extraResets = options?.extraResets ?? [];
     while (cursor < end) {
       reconcile(site, usage, cursor);
       const activeSite = effectiveSite(site, cursor);
       let boundary = Math.min(end, nextDay(dayStart(cursor, activeSite.reset), activeSite.reset));
+      for (const reset of extraResets) {
+        boundary = Math.min(boundary, nextDay(dayStart(cursor, reset), reset));
+      }
       for (const sched of allSchedules) {
         const wEnd = currentWindowEnd(sched, cursor);
         if (wEnd !== undefined && wEnd > cursor) boundary = Math.min(boundary, wEnd);
@@ -177,15 +187,24 @@ export class Engine {
         cursor = Math.min(blocked, boundary);
         continue;
       }
-      const scheduleStop = allSchedules.some(sched => !!scheduleBlockDecision(sched, cursor));
-      if (scheduleStop || budgetCap <= 0) {
+      let maxScheduleUntil = 0;
+      for (const sched of allSchedules) {
+        const sb = scheduleBlockDecision(sched, cursor);
+        if (sb && sb.until > maxScheduleUntil) maxScheduleUntil = sb.until;
+      }
+      if (maxScheduleUntil > cursor) {
+        // Advance to the window opening (capped by boundary/end) so straddling slices count inside the window.
+        cursor = Math.min(boundary, maxScheduleUntil);
+        continue;
+      }
+      const cursorCap = Math.min(budgetCap, options?.maxChargeAt ? options.maxChargeAt(cursor) : Infinity);
+      if (cursorCap <= 0) {
         cursor = boundary;
         continue;
       }
-      const take = Math.min(boundary - cursor, remaining(activeSite, usage), budgetCap);
+      const take = Math.min(boundary - cursor, remaining(activeSite, usage), cursorCap);
       if (take > 0) {
         budgetCap -= take;
-        onCharge?.({ day: dayStart(cursor, activeSite.reset), ms: take, startAt: cursor, endAt: cursor + take });
         usage.lastActiveAt = cursor + take;
         if (!usage.visitActive) {
           const nextVisitMs = (usage.visitMs ?? 0) + take;
@@ -200,6 +219,13 @@ export class Engine {
             usage.visitMs = nextVisitMs;
           }
         }
+        onCharge?.({
+          day: dayStart(cursor, activeSite.reset),
+          ms: take,
+          startAt: cursor,
+          endAt: cursor + take,
+          ...(usage.visitActive ? { visitActive: true } : {}),
+        });
       }
       if (activeSite.limit !== 'daily') usage.session += take;
       if (activeSite.limit !== 'session') usage.daily += take;

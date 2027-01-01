@@ -5,6 +5,7 @@ import {
   chargeGroup,
   endGroupVisit,
   groupBlockDecision,
+  groupBreakMinutes,
   groupRemainingMs,
   groupsForHost,
   reconcileGroup,
@@ -127,4 +128,96 @@ test('removeHostFromGroups cleans membership and removes empty groups cleanly', 
   assert.deepEqual(cleaned.groups[0].hosts, ['x.com']);
   assert.ok(cleaned.groupUsage.multi);
   assert.equal(cleaned.groupUsage.solo, undefined);
+});
+
+test('ongoing site visit crossing earlier group reset registers as group visit without new onVisit', () => {
+  // Site resets at 06:00, group resets at 00:00 with maxVisits: 1.
+  const site = { ...newSite('facebook.com'), limit: 'daily', daily: 30, cooldown: 30, reset: 6, maxVisits: 0 };
+  const group = { id: 'mid', name: 'Midnight', hosts: ['facebook.com'], dailyMinutes: 0, maxVisits: 1, reset: 0 };
+  const start = new Date(2026, 5, 1, 23, 59, 45).getTime();
+  const midnight = new Date(2026, 5, 2, 0, 0, 0).getTime();
+  const engine = new Engine();
+  const charges = [];
+  const visits = [];
+  let usage = { day: dayStart(start, 6), daily: 0, session: 0, cooldownUntil: 0 };
+  for (let s = 0; s <= 17; s++) {
+    usage = engine.sample(
+      site,
+      { source: 't:1', host: site.host, seq: s + 1, at: start + s * 1_000, lastInput: start + s * 1_000, visible: true, playing: false, exempt: false, intentReady: true },
+      usage,
+      slice => charges.push(slice),
+      ev => visits.push(ev),
+    );
+  }
+  assert.equal(visits.length, 1);
+  let gu;
+  for (const slice of charges) {
+    gu = chargeGroup(group, gu, slice.ms, slice.endAt, site.cooldown);
+    if (slice.ms > 0 && slice.visitActive && !gu.visitActive) {
+      gu = recordGroupVisit(group, gu, slice.endAt - 1, site.cooldown);
+    }
+  }
+  for (const ev of visits) gu = recordGroupVisit(group, gu, ev.at, site.cooldown);
+
+  // Midnight rolled the group over, and slice.visitActive recorded Visit 1 on June 2.
+  assert.equal(gu.day, midnight);
+  assert.equal(gu.visits, 1);
+  assert.equal(gu.visitActive, true);
+  // After leaving 30m, group visit cap blocks the second visit until June 3 00:00.
+  const returned = reconcileGroup(group, gu, midnight + 31 * 60_000, site.cooldown);
+  assert.deepEqual(groupBlockDecision(group, returned, midnight + 31 * 60_000), {
+    until: new Date(2026, 5, 3, 0, 0, 0).getTime(),
+    reason: 'group',
+  });
+});
+
+test('group charging across reset boundary never leaks Day 1 ms into Day 2 or bypasses Day 1 block', () => {
+  const day1 = new Date(2026, 5, 1, 6, 0, 0).getTime();
+  const day2 = new Date(2026, 5, 2, 6, 0, 0).getTime();
+  const group = { id: 'g', name: 'G', hosts: ['facebook.com', 'x.com'], dailyMinutes: 60, reset: 6 };
+  assert.equal(groupBreakMinutes(group, [{ host: 'facebook.com', cooldown: 10 }, { host: 'x.com', cooldown: 30 }]), 30);
+
+  // Direct chargeGroup replay: Day 1 500ms slice ends exactly at 06:00:00.000, Day 2 slice is 500ms.
+  let gu = { day: day1, activeMs: 1_000 };
+  gu = chargeGroup(group, gu, 500, day2, 30);
+  assert.equal(gu.day, day1);
+  assert.equal(gu.activeMs, 1_500);
+  gu = chargeGroup(group, gu, 500, day2 + 500, 30);
+  assert.equal(gu.day, day2);
+  assert.equal(gu.activeMs, 500);
+  // Stale slice older than Day 2 is ignored.
+  gu = chargeGroup(group, gu, 500, day2, 30);
+  assert.equal(gu.activeMs, 500);
+
+  // Exhausted Day 1 group straddling group.reset (00:00) while site resets at 06:00:
+  const site = { ...newSite('facebook.com'), limit: 'daily', daily: 30, reset: 6, method: 'focus' };
+  const midGroup = { id: 'm', name: 'M', hosts: ['facebook.com'], dailyMinutes: 60, reset: 0 };
+  const midDay1 = new Date(2026, 5, 1, 0, 0, 0).getTime();
+  const midDay2 = new Date(2026, 5, 2, 0, 0, 0).getTime();
+  const priorUsage = { day: midDay1, activeMs: 3_600_000 };
+  const engine = new Engine();
+  const charges = [];
+  let fbUsage = { day: dayStart(midDay2 - 500, 6), daily: 0, session: 0, cooldownUntil: 0 };
+  engine.sample(site, { source: 't:1', host: site.host, seq: 1, at: midDay2 - 500, lastInput: 0, visible: true, playing: false, exempt: false, intentReady: true }, fbUsage);
+  fbUsage = engine.sample(
+    site,
+    { source: 't:1', host: site.host, seq: 2, at: midDay2 + 500, lastInput: 0, visible: true, playing: false, exempt: false, intentReady: true },
+    fbUsage,
+    slice => charges.push(slice),
+    undefined,
+    {
+      extraResets: [midGroup.reset],
+      maxChargeAt: cursor => {
+        const reconciled = reconcileGroup(midGroup, priorUsage, cursor, 30);
+        const gb = groupBlockDecision(midGroup, reconciled, cursor);
+        if (gb && gb.reason === 'group' && gb.until > cursor) return 0;
+        return groupRemainingMs(midGroup, reconciled, cursor);
+      },
+    },
+  );
+  // Day 1 500ms blocked; only Day 2 500ms charged!
+  assert.equal(charges.length, 1);
+  assert.equal(charges[0].ms, 500);
+  assert.equal(charges[0].startAt, midDay2);
+  assert.equal(fbUsage.daily, 500);
 });
