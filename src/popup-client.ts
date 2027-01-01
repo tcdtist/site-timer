@@ -6,8 +6,11 @@ export type SiteView = Site & {
   remaining: number;
   blockUntil: number;
   blockReason?: BlockReason;
+  opensLabel?: string;
+  pool?: { name: string; remainingMs: number; dailyMs: number };
   visits: number;
   maxVisits: number;
+  effectiveMaxVisits?: number;
   visitActive: boolean;
   granted: boolean;
   active: boolean;

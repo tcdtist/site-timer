@@ -341,7 +341,7 @@
     return { text: `Visit ${nextVisit} today`, final: false };
   }
 
-  function blockCopy(reason: string | undefined, maxVisits: number): { pill: string; heading: string; sub: string } {
+  function blockCopy(reason: string | undefined, maxVisits: number, opensLabel?: string): { pill: string; heading: string; sub: string } {
     if (reason === 'visit') {
       const noun = maxVisits === 1 ? 'visit' : 'visits';
       return {
@@ -369,8 +369,10 @@
     if (reason === 'schedule') {
       return {
         pill: 'Scheduled',
-        heading: 'Outside allowed hours',
-        sub: 'Available again when the next window opens. Your drafts stay open underneath.',
+        heading: opensLabel ? `Opens at ${opensLabel}` : 'Outside allowed hours',
+        sub: opensLabel
+          ? 'Outside allowed hours. Your drafts stay open underneath.'
+          : 'Available again when the next window opens. Your drafts stay open underneath.',
       };
     }
     return {
@@ -673,7 +675,11 @@
         if (document.fullscreenElement) await document.exitFullscreen().catch(() => undefined);
         if (signal.aborted) return;
         for (const element of document.querySelectorAll('video,audio')) (element as HTMLMediaElement).pause();
-        const copy = blockCopy(typeof value.blockReason === 'string' ? value.blockReason : undefined, maxVisits);
+        const copy = blockCopy(
+          typeof value.blockReason === 'string' ? value.blockReason : undefined,
+          maxVisits,
+          typeof value.opensLabel === 'string' ? value.opensLabel : undefined,
+        );
         showDialog('block', facebook);
         if (pillEl) pillEl.textContent = copy.pill;
         if (headingEl) headingEl.textContent = copy.heading;

@@ -161,11 +161,20 @@ h1 { font-size: 13.5px; font-weight: 600; letter-spacing: -0.15px; }
 .summary[data-state=daily_limit] #timer-caption,
 .summary[data-state=visit_limit] #timer-caption,
 .summary[data-state=blocked] #timer-caption { color: var(--red); font-weight: 500; }
-.visit-summary {
+.visit-summary-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
   margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--sep);
+}
+.visit-summary {
   font-size: 11.5px; color: var(--secondary); font-variant-numeric: tabular-nums; line-height: 1.3;
+  min-width: 0;
 }
 .visit-summary:empty { display: none; }
+.pool-chip {
+  flex: none; white-space: nowrap; font-size: 11px; font-weight: 560; font-variant-numeric: tabular-nums;
+  color: var(--blue); background: color-mix(in srgb, var(--blue) 11%, transparent);
+  padding: 2px 7px; border-radius: 999px;
+}
 #enable, #pick-tab { font-size: 12px; padding: 4px 10px; white-space: nowrap; flex: none; }
 
 /* Apple System Settings single grouped card */

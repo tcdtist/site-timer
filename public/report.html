@@ -106,6 +106,23 @@
 
     <section class="card panel">
       <div class="panel-head">
+        <h2>Weekday vs weekend</h2>
+        <span class="muted" id="split-range-meta">Selected date range</span>
+      </div>
+      <div class="daytype-grid" id="daytype-grid">
+        <div class="daytype-card">
+          <span class="daytype-label">Weekdays (Mon–Fri)</span>
+          <span class="daytype-value" id="weekday-summary">0 visits · 0m / day</span>
+        </div>
+        <div class="daytype-card">
+          <span class="daytype-label">Weekends (Sat–Sun)</span>
+          <span class="daytype-value" id="weekend-summary">0 visits · 0m / day</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card panel">
+      <div class="panel-head">
         <h2>Site comparison</h2>
         <span class="muted" id="compare-meta">Selected date range</span>
       </div>
@@ -124,6 +141,86 @@
           <tbody id="compare-body"></tbody>
         </table>
       </div>
+    </section>
+
+    <section class="card panel" id="groups-panel">
+      <div class="panel-head">
+        <div>
+          <h2>Shared site groups</h2>
+          <p class="muted">Combine daily budgets and visit caps across sites to stop cross-site hopping.</p>
+        </div>
+        <button type="button" class="btn" id="add-starter-group" hidden>Add starter group (60m/day)</button>
+      </div>
+      <div id="groups-list" class="groups-list"></div>
+      <form id="group-form" class="settings-form">
+        <h3 class="form-title" id="group-form-title">New group</h3>
+        <input type="hidden" id="group-id">
+        <div class="form-grid">
+          <label class="field">
+            <span>Group name</span>
+            <input type="text" id="group-name" maxlength="40" placeholder="Social &amp; Video" required>
+          </label>
+          <label class="field">
+            <span>Daily limit (min, 0 = off)</span>
+            <input type="number" id="group-daily" min="0" max="480" step="1" value="60">
+          </label>
+          <label class="field">
+            <span>Visit cap (0 = off)</span>
+            <input type="number" id="group-visits" min="0" max="100" step="1" value="0">
+          </label>
+          <label class="field">
+            <span>Reset hour (0–23)</span>
+            <input type="number" id="group-reset" min="0" max="23" step="1" value="6">
+          </label>
+        </div>
+        <div class="field">
+          <span>Members</span>
+          <div id="group-hosts" class="check-row"></div>
+        </div>
+        <details class="nested-details">
+          <summary>Optional schedule &amp; day overrides</summary>
+          <div class="nested-body">
+            <label class="check-inline"><input type="checkbox" id="group-sched-enabled"> Enable schedule rules for this group</label>
+            <div class="form-grid">
+              <label class="field">
+                <span>Weekday daily (min)</span>
+                <input type="number" id="group-wd-daily" min="5" max="480" step="1" placeholder="Default">
+              </label>
+              <label class="field">
+                <span>Weekday visits</span>
+                <input type="number" id="group-wd-visits" min="0" max="100" step="1" placeholder="Default">
+              </label>
+              <label class="field">
+                <span>Weekend daily (min)</span>
+                <input type="number" id="group-we-daily" min="5" max="480" step="1" placeholder="Default">
+              </label>
+              <label class="field">
+                <span>Weekend visits</span>
+                <input type="number" id="group-we-visits" min="0" max="100" step="1" placeholder="Default">
+              </label>
+            </div>
+            <label class="field">
+              <span>Allowed windows (24h, same day, comma-separated)</span>
+              <input type="text" id="group-windows" placeholder="12:00-13:30, 19:30-21:30">
+            </label>
+          </div>
+        </details>
+        <p id="group-error" class="inline-error" role="alert"></p>
+        <div class="form-actions">
+          <button type="submit" class="btn primary" id="group-save-btn">Save group</button>
+          <button type="button" class="btn" id="group-cancel-btn" hidden>Cancel</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card panel" id="schedules-panel">
+      <div class="panel-head">
+        <div>
+          <h2>Schedules &amp; day overrides</h2>
+          <p class="muted">Optional per-site weekday/weekend caps and allowed local hours. Defaults to off.</p>
+        </div>
+      </div>
+      <div id="schedules-list" class="schedules-list"></div>
     </section>
 
     <footer class="report-footer">
