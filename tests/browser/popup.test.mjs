@@ -692,9 +692,155 @@ for (const channel of channels) {
       assert.equal(await findCapNode(n => n.nodeName === 'H2' && (n.attributes ?? []).includes('tf-heading')), undefined);
       const afterMessages = await visitWorker.evaluate(async () => (await chrome.storage.local.get('timefence')).timefence);
       assert.equal(afterMessages.usage['facebook.com'].visits, 3);
+      assert.equal(afterMessages.history?.['facebook.com']?.at(-1)?.blockedHits, 1, 'blockedHits must count once per episode, not per pulse');
       await capCdp.detach();
       await cappedPage.close();
       await visitPopup.close();
+    } finally {
+      await context?.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test(`Habit report dashboard, numeric exports, and Clear history in ${channel}`, { timeout: 60_000 }, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'timefence-report-'));
+    const path = join(root, 'fixture-extension');
+    const profile = join(root, 'profile');
+    let context;
+    try {
+      await cp(dist, path, { recursive: true });
+      await writeFile(join(path, 'manifest.json'), JSON.stringify({
+        ...manifest, host_permissions: fixtureOrigins([host, 'youtube.com', 'x.com']),
+      }));
+      let run = await open(profile, path, channel);
+      ({ context } = run);
+      let { popup, worker } = run;
+
+      // Fresh install: Report ↗ opens report.html with clean empty state & zero console errors.
+      const reportErrors = [];
+      const reportHttp = [];
+      const [emptyReport] = await Promise.all([
+        context.waitForEvent('page'),
+        popup.locator('#open-report').click(),
+      ]);
+      emptyReport.on('pageerror', e => reportErrors.push(e.message));
+      emptyReport.on('console', msg => { if (msg.type() === 'error') reportErrors.push(msg.text()); });
+      emptyReport.on('request', req => { if (/^https?:/.test(req.url())) reportHttp.push(req.url()); });
+      await emptyReport.waitForLoadState();
+      assert.match(emptyReport.url(), /\/report\.html$/);
+      await emptyReport.getByText('No habit history yet').waitFor();
+      assert.equal(await emptyReport.locator('#export-json').isDisabled(), true);
+      assert.equal(await emptyReport.locator('#export-csv').isDisabled(), true);
+      assert.equal(await emptyReport.locator('#clear-history').isDisabled(), true);
+      await emptyReport.close();
+
+      // Seed 14-day multi-site history + opt-in secret activity title + active cooldown.
+      const cooldownUntil = Date.now() + 20 * 60_000;
+      await worker.evaluate(async ({ cooldownUntil }) => {
+        const now = new Date();
+        const resetAt = offset => {
+          const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset, 6, 0, 0, 0);
+          return d.getTime();
+        };
+        const makeHours = (hour, count) => Array.from({ length: 24 }, (_, h) => (h === hour ? count : 0));
+        const { timefence } = await chrome.storage.local.get('timefence');
+        const base = timefence ?? {
+          sites: [
+            { host: 'facebook.com', pinned: true, limit: 'both', session: 10, cooldown: 30, daily: 15, reset: 6, maxVisits: 3, method: 'interaction', idle: 90, intent: true, activityLog: true },
+            { host: 'youtube.com', pinned: true, limit: 'daily', session: 10, cooldown: 30, daily: 30, reset: 6, maxVisits: 0, method: 'media', idle: 90, intent: false, activityLog: false },
+            { host: 'x.com', pinned: true, limit: 'both', session: 10, cooldown: 30, daily: 15, reset: 6, maxVisits: 2, method: 'interaction', idle: 90, intent: false, activityLog: false },
+          ],
+          usage: {},
+        };
+        base.usage['facebook.com'] = { day: resetAt(0), daily: 600_000, session: 600_000, cooldownUntil, visits: 2 };
+        base.activity = {
+          'facebook.com': {
+            day: resetAt(0),
+            items: [{ title: 'SECRET_ACTIVITY_TITLE_NEVER_EXPORT', host: 'facebook.com', ms: 60_000, firstAt: Date.now() - 60_000, lastAt: Date.now() }],
+          },
+        };
+        base.history = {
+          'facebook.com': [
+            { day: resetAt(12), visits: 4, activeMs: 900_000, blockedHits: 2, hours: makeHours(22, 4), intents: { quick_check: 2 } },
+            { day: resetAt(1), visits: 2, activeMs: 600_000, blockedHits: 1, hours: makeHours(21, 2), intents: { work: 2 } },
+            { day: resetAt(0), visits: 1, activeMs: 300_000, blockedHits: 0, hours: makeHours(21, 1), intents: { ai_news: 1 } },
+          ],
+          'youtube.com': [
+            { day: resetAt(1), visits: 1, activeMs: 1_200_000, blockedHits: 0, hours: makeHours(19, 1), intents: {} },
+          ],
+        };
+        await chrome.storage.local.set({ timefence: base });
+      }, { cooldownUntil });
+
+      await context.close();
+      context = undefined;
+      run = await open(profile, path, channel);
+      ({ context, popup, worker } = run);
+
+      const report = await context.newPage();
+      report.on('pageerror', e => reportErrors.push(e.message));
+      report.on('console', msg => { if (msg.type() === 'error') reportErrors.push(msg.text()); });
+      report.on('request', req => { if (/^https?:/.test(req.url())) reportHttp.push(req.url()); });
+      await report.goto(new URL('report.html', worker.url()).href);
+
+      // 7-day range sums only days 0 & 1: 4 visits, 35m (2,100,000 ms), 1 blocked hit, peak 21:00.
+      await report.getByText('21:00', { exact: true }).first().waitFor();
+      assert.equal(await report.locator('#stat-visits').textContent(), '4');
+      assert.equal(await report.locator('#stat-active').textContent(), '35m');
+      assert.equal(await report.locator('#stat-blocked').textContent(), '1');
+      assert.equal(await report.locator('#stat-peak').textContent(), '21:00');
+      assert.match(await report.locator('#compare-body').textContent(), /Facebook/);
+      assert.match(await report.locator('#compare-body').textContent(), /YouTube/);
+
+      // 30-day range adds day 12: 8 visits, 50m (3,000,000 ms), 3 blocked hits, peak 22:00.
+      await report.getByRole('button', { name: '30 days' }).click();
+      assert.equal(await report.locator('#stat-visits').textContent(), '8');
+      assert.equal(await report.locator('#stat-active').textContent(), '50m');
+      assert.equal(await report.locator('#stat-blocked').textContent(), '3');
+      assert.equal(await report.locator('#stat-peak').textContent(), '22:00');
+
+      // Filtering to facebook.com hides youtube.com minutes.
+      await report.locator('#site-filter').selectOption('facebook.com');
+      assert.equal(await report.locator('#stat-visits').textContent(), '7');
+      assert.equal(await report.locator('#stat-active').textContent(), '30m');
+
+      // Export JSON and Export CSV contain strictly numeric/date/host/bucket fields (zero activity titles).
+      const readDownload = async download => {
+        const stream = await download.createReadStream();
+        const chunks = [];
+        for await (const chunk of stream) chunks.push(chunk);
+        return Buffer.concat(chunks).toString('utf8');
+      };
+      const [jsonDl] = await Promise.all([
+        report.waitForEvent('download'),
+        report.locator('#export-json').click(),
+      ]);
+      const jsonText = await readDownload(jsonDl);
+      const parsedJson = JSON.parse(jsonText);
+      assert.equal(parsedJson.rows.length, 3);
+      assert.equal(parsedJson.rows.every(r => r.host === 'facebook.com'), true);
+      assert.doesNotMatch(jsonText, /SECRET_ACTIVITY_TITLE_NEVER_EXPORT|title|url/i);
+
+      const [csvDl] = await Promise.all([
+        report.waitForEvent('download'),
+        report.locator('#export-csv').click(),
+      ]);
+      const csvText = await readDownload(csvDl);
+      assert.match(csvText, /^date,host,weekday,visits,activeMs,blockedHits,h00,/);
+      assert.doesNotMatch(csvText, /SECRET_ACTIVITY_TITLE_NEVER_EXPORT/);
+
+      // Clear history wipes history for facebook.com without clearing active cooldown.
+      report.once('dialog', d => d.accept());
+      await report.locator('#clear-history').click();
+      await report.getByText('No habit history yet').waitFor();
+      const afterClear = await worker.evaluate(async () => (await chrome.storage.local.get('timefence')).timefence);
+      assert.equal(afterClear.history['facebook.com'], undefined);
+      assert.equal(afterClear.history['youtube.com'].length, 1);
+      assert.equal(afterClear.usage['facebook.com'].cooldownUntil, cooldownUntil);
+
+      assert.deepEqual(reportHttp, []);
+      assert.deepEqual(reportErrors, []);
+      await report.close();
     } finally {
       await context?.close();
       await rm(root, { recursive: true, force: true });
