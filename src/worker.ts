@@ -1,6 +1,15 @@
 import { reconcileActivity, recordActivity, type ActivityLog } from './activity-log.js';
 import { badgeFor, type SiteStatus } from './badge.js';
-import { Engine, blockDecision, blockUntil, dayStart, maxGap, reconcile, remaining, type ChargeSlice, type Pulse, type Usage } from './engine.js';
+import { Engine, blockDecision, blockUntil, dayStart, maxGap, reconcile, remaining, type ChargeSlice, type Pulse, type Usage, type VisitEvent } from './engine.js';
+import {
+  recordActiveMs,
+  recordBlockedHit,
+  recordIntent,
+  recordVisit,
+  sanitizeHistoryMap,
+  shouldCountBlockedHit,
+  type SiteHistory,
+} from './history.js';
 import { IntentSession } from './intent-session.js';
 import { hostname, intentBuckets, minute, newSite, origins, settingsPatch, siteFor, warningMs, type BlockDecision, type BlockReason, type IntentBucket, type IntentCounts, type Site } from './sites.js';
 import { domain, TabScope, type TrackingMode } from './tab-scope.js';
@@ -11,19 +20,23 @@ type State = {
   mode?: TrackingMode;
   intents?: Record<string, IntentCounts>;
   activity?: Record<string, ActivityLog>;
+  history?: Record<string, SiteHistory>;
 };
 type ScopeMessage = { type: 'scope' } | { type: 'scope-mode'; mode: TrackingMode } |
   { type: 'pick' | 'unpick'; id: number };
+type ReportMessage = { type: 'report' } | { type: 'clear-history'; host?: string };
 type PopupMessage = { type: 'view' } | { type: 'add' | 'remove' | 'clear-intents' | 'clear-activity'; host: string } |
   { type: 'update'; host: string; patch: Partial<Site> } | { type: 'move'; host: string; target: string };
 
 const storageKey = 'timefence';
+const blockedSessionKey = 'timefenceBlocked';
 const persistIntervalMs = 5_000;
 const engine = new Engine();
 const picks = new TabScope();
 const intents = new IntentSession();
 const popupPorts = new Map<chrome.runtime.Port, number>();
 const lastBadge = new Map<number, string>();
+let blockedEpisodes: Record<string, string> = {};
 let state: State;
 let granted = new Set<string>();
 let queue: Promise<unknown> = Promise.resolve();
@@ -47,10 +60,25 @@ async function flushUsage() {
   if (dirtyUsage) await persist();
 }
 
+async function loadBlockedEpisodes() {
+  const raw = (await chrome.storage.session.get(blockedSessionKey))[blockedSessionKey];
+  const next: Record<string, string> = {};
+  if (raw && typeof raw === 'object') {
+    for (const [source, key] of Object.entries(raw)) {
+      if (typeof key === 'string') next[source] = key;
+    }
+  }
+  blockedEpisodes = next;
+}
+
+async function saveBlockedEpisodes() {
+  await chrome.storage.session.set({ [blockedSessionKey]: blockedEpisodes });
+}
+
 function enqueue<T>(job: () => Promise<T>) {
   const result = queue.then(async () => {
     if (!state) {
-      await Promise.all([picks.load(), intents.load()]);
+      await Promise.all([picks.load(), intents.load(), loadBlockedEpisodes()]);
       await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
       const data = (await chrome.storage.local.get(storageKey))[storageKey] as State | undefined;
       state = data ?? { sites: ['facebook.com', 'youtube.com', 'x.com'].map(newSite), usage: {} };
@@ -365,19 +393,38 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
   const winActive = win.focused || isPopupOpenForWindow(win.id!);
   const keepAlive = tab.active && !tab.discarded && winActive && idle !== 'locked';
   const intentReady = intentReadyFor(site);
+  const source = `${tabId}:${sender.documentId ?? ''}`;
   let usage = state.usage[site.host];
+  let historyChanged = false;
+  let visitCommitted = false;
+  let wasActive = false;
+  let nowActive = false;
   if (keepAlive && ticket === generation) {
-    const wasActive = engine.active(site.host);
+    wasActive = engine.active(site.host);
     const beforeVisits = usage?.visits ?? 0;
     const before = JSON.stringify(usage);
     const charges: ChargeSlice[] = [];
+    const visitEvents: VisitEvent[] = [];
     const trackActivity = site.activityLog === true;
+    const today = dayStart(now, site.reset);
     usage = engine.sample(site, {
-      ...msg, source: `${tabId}:${sender.documentId ?? ''}`, host: site.host,
+      ...msg, source, host: site.host,
       lastInput: Number.isSafeInteger(msg.lastInput) && msg.lastInput <= msg.at ? msg.lastInput : 0,
       visible: msg.visible === true, playing: msg.playing === true,
       exempt: msg.exempt === true, intentReady,
-    }, usage, trackActivity ? slice => charges.push(slice) : undefined);
+    }, usage, slice => charges.push(slice), event => visitEvents.push(event));
+    if (charges.length || visitEvents.length) {
+      state.history ??= {};
+      let hist = state.history[site.host];
+      for (const slice of charges) {
+        hist = recordActiveMs(hist, slice.day, slice.ms, today);
+      }
+      for (const event of visitEvents) {
+        hist = recordVisit(hist, event.day, event.at, today);
+      }
+      state.history[site.host] = hist;
+      historyChanged = true;
+    }
     let activityChanged = false;
     if (trackActivity && charges.length) {
       state.activity ??= {};
@@ -388,24 +435,16 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
       state.activity[site.host] = log;
       activityChanged = true;
     } else if (trackActivity && state.activity?.[site.host]) {
-      const today = dayStart(now, site.reset);
       if (state.activity[site.host].day < today) {
         delete state.activity[site.host];
         activityChanged = true;
       }
     }
-    if (before !== JSON.stringify(usage) || activityChanged) {
+    nowActive = engine.active(site.host);
+    visitCommitted = (usage.visits ?? 0) !== beforeVisits || visitEvents.length > 0;
+    if (before !== JSON.stringify(usage) || activityChanged || historyChanged) {
       state.usage[site.host] = usage;
       dirtyUsage = true;
-      const nowActive = engine.active(site.host);
-      const nowBlocked = blockUntil(site, usage, now) > now;
-      const visitCommitted = (usage.visits ?? 0) !== beforeVisits;
-      if ((!wasActive && nowActive) || (wasActive && !nowActive) || nowBlocked || visitCommitted ||
-          now - lastPersistAt >= persistIntervalMs) {
-        await persist();
-      }
-    } else if (dirtyUsage && now - lastPersistAt >= persistIntervalMs) {
-      await flushUsage();
     }
   } else if (dirtyUsage) {
     await flushUsage();
@@ -417,6 +456,31 @@ async function pulse(msg: Pulse, sender: chrome.runtime.MessageSender, ticket: n
   if (siteBlocked > now) await intents.remove(site.host);
   const blocked = msg.exempt ? 0 : siteBlocked;
   const blockReason = blocked > now ? decision?.reason : undefined;
+  let blockedHitCommitted = false;
+  if (tab.active && winActive) {
+    const today = dayStart(now, site.reset);
+    const episodeKey = blocked > now
+      ? (blockReason === 'cooldown'
+        ? `${site.host}|cooldown|${blocked}`
+        : `${site.host}|${blockReason ?? 'blocked'}|${today}`)
+      : undefined;
+    const hit = shouldCountBlockedHit(blockedEpisodes, source, episodeKey);
+    if (hit.count) {
+      state.history ??= {};
+      state.history[site.host] = recordBlockedHit(state.history[site.host], today, today);
+      historyChanged = true;
+      blockedHitCommitted = true;
+      dirtyUsage = true;
+    }
+    if (hit.changed) await saveBlockedEpisodes();
+  }
+  if (dirtyUsage) {
+    const nowBlocked = blocked > now;
+    if ((!wasActive && nowActive) || (wasActive && !nowActive) || nowBlocked || visitCommitted ||
+        blockedHitCommitted || now - lastPersistAt >= persistIntervalMs) {
+      await persist();
+    }
+  }
   const left = remaining(site, usage);
   if (tab.active) {
     const status: SiteStatus = msg.exempt ? 'exempt'
@@ -475,6 +539,15 @@ async function popup(msg: PopupMessage) {
       await chrome.permissions.remove({ origins: origins(host) }).catch(() => false);
       if (state.intents) delete state.intents[host];
       if (state.activity) delete state.activity[host];
+      if (state.history) delete state.history[host];
+      let droppedEpisode = false;
+      for (const [source, key] of Object.entries(blockedEpisodes)) {
+        if (key.startsWith(`${host}|`)) {
+          delete blockedEpisodes[source];
+          droppedEpisode = true;
+        }
+      }
+      if (droppedEpisode) await saveBlockedEpisodes();
       await intents.remove(host);
     } else if (msg.type === 'clear-intents') {
       if (state.intents) delete state.intents[host];
@@ -545,14 +618,49 @@ chrome.runtime.onConnect.addListener(port => {
   });
 });
 
+async function reportView(msg: ReportMessage) {
+  const now = Date.now();
+  if (msg.type === 'clear-history') {
+    if (msg.host !== undefined) {
+      const host = hostname(msg.host);
+      if (!host || host !== msg.host) throw Error('Invalid domain.');
+      if (state.history) delete state.history[host];
+    } else {
+      state.history = {};
+    }
+    await persist();
+  }
+  const resetDays: Record<string, number> = {};
+  for (const site of state.sites) resetDays[site.host] = dayStart(now, site.reset);
+  return {
+    now,
+    sites: state.sites.map(site => ({
+      host: site.host,
+      reset: site.reset,
+      daily: site.daily,
+      maxVisits: site.maxVisits ?? 0,
+      pinned: site.pinned,
+    })),
+    history: sanitizeHistoryMap(state.history, resetDays),
+  };
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg || sender.id !== chrome.runtime.id) return;
   const pageMessage = msg.type === 'pulse' || msg.type === 'observe' || msg.type === 'intent-log';
-  if (pageMessage ? sender.frameId !== 0 || sender.tab?.id === undefined
-    : sender.url !== chrome.runtime.getURL('popup.html')) return;
+  const reportMessage = msg.type === 'report' || msg.type === 'clear-history';
+  const popupUrl = chrome.runtime.getURL('popup.html');
+  const reportUrl = chrome.runtime.getURL('report.html');
+  if (pageMessage) {
+    if (sender.frameId !== 0 || sender.tab?.id === undefined) return;
+  } else if (reportMessage) {
+    if (sender.url !== popupUrl && sender.url !== reportUrl) return;
+  } else if (sender.url !== popupUrl) {
+    return;
+  }
   const scopeMessage = ['scope', 'scope-mode', 'pick', 'unpick'].includes(msg.type);
-  if (!pageMessage && !scopeMessage && !['view', 'add', 'update', 'move', 'remove', 'clear-intents', 'clear-activity'].includes(msg.type)) return;
-  if (!pageMessage && msg.type !== 'view' && msg.type !== 'scope' && msg.type !== 'clear-intents' && msg.type !== 'clear-activity') invalidate();
+  if (!pageMessage && !reportMessage && !scopeMessage && !['view', 'add', 'update', 'move', 'remove', 'clear-intents', 'clear-activity'].includes(msg.type)) return;
+  if (!pageMessage && !reportMessage && msg.type !== 'view' && msg.type !== 'scope' && msg.type !== 'clear-intents' && msg.type !== 'clear-activity') invalidate();
 
   const ticket = generation;
   enqueue(async () => {
@@ -564,9 +672,12 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       const site = eligible(sender.tab!.id!, sender.url);
       if (!site || !intentBuckets.includes(msg.bucket as IntentBucket)) return false;
       const bucket = msg.bucket as IntentBucket;
+      const today = dayStart(Date.now(), site.reset);
       state.intents ??= {};
       const counts = (state.intents[site.host] ??= {});
       counts[bucket] = (counts[bucket] ?? 0) + 1;
+      state.history ??= {};
+      state.history[site.host] = recordIntent(state.history[site.host], today, bucket, today);
       await Promise.all([persist(), intents.add(site.host)]);
       return true;
     }
@@ -575,6 +686,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       if (ticket !== generation) return;
       return pulse(msg, sender, ticket);
     }
+    if (reportMessage) return reportView(msg);
     return scopeMessage ? scopeView(msg) : popup(msg);
   }).then(
     value => reply({ value }),
@@ -594,11 +706,20 @@ chrome.tabs.onActivated.addListener(() => {
 function dropTab(id: number) {
   invalidate();
   lastBadge.delete(id);
-  if (!state || picks.get(id) || intents.list().length || dirtyUsage) {
+  const hasBlocked = Object.keys(blockedEpisodes).some(source => source.startsWith(`${id}:`));
+  if (!state || picks.get(id) || intents.list().length || dirtyUsage || hasBlocked) {
     void enqueue(async () => {
       await flushUsage();
       await picks.remove(id);
       await pruneIntents();
+      let changed = false;
+      for (const source of Object.keys(blockedEpisodes)) {
+        if (source.startsWith(`${id}:`)) {
+          delete blockedEpisodes[source];
+          changed = true;
+        }
+      }
+      if (changed) await saveBlockedEpisodes();
     }).catch(console.error);
   }
 }

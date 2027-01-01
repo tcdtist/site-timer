@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>TimeFence · Habit Report</title>
+  <link rel="stylesheet" href="report.css">
+</head>
+<body>
+  <main class="page">
+    <header class="topbar">
+      <div class="brand-wrap">
+        <img class="brand-icon" src="icons/timefence-48.png" alt="">
+        <div>
+          <h1>TimeFence Report</h1>
+          <p class="subtitle">Local-only habit summary · 365-day retention · zero paths or titles</p>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn" id="export-json" title="Exports all retained days (up to 365) for the selected site filter">Export JSON</button>
+        <button type="button" class="btn" id="export-csv" title="Exports all retained days (up to 365) for the selected site filter">Export CSV</button>
+        <button type="button" class="btn danger" id="clear-history" title="Clears all retained history for the selected site filter">Clear history</button>
+      </div>
+    </header>
+
+    <section class="toolbar" aria-label="Report filters">
+      <div class="segments" role="group" aria-label="Date range">
+        <button type="button" data-range="7" aria-pressed="true">7 days</button>
+        <button type="button" data-range="30" aria-pressed="false">30 days</button>
+      </div>
+      <div class="filter-group">
+        <label for="site-filter">Site</label>
+        <div class="select-wrap">
+          <select id="site-filter">
+            <option value="">All sites</option>
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <p id="report-error" class="error-banner" role="alert"></p>
+
+    <section class="stat-grid" aria-label="Summary">
+      <article class="card stat">
+        <span class="stat-label">Visits</span>
+        <output class="stat-value" id="stat-visits">0</output>
+        <span class="stat-meta" id="stat-visits-meta">Committed (≥10s)</span>
+      </article>
+      <article class="card stat">
+        <span class="stat-label">Active time</span>
+        <output class="stat-value" id="stat-active">0m</output>
+        <span class="stat-meta" id="stat-active-meta">Foreground counted</span>
+      </article>
+      <article class="card stat">
+        <span class="stat-label">Blocked hits</span>
+        <output class="stat-value" id="stat-blocked">0</output>
+        <span class="stat-meta">Deduplicated episodes</span>
+      </article>
+      <article class="card stat">
+        <span class="stat-label">Peak hour</span>
+        <output class="stat-value" id="stat-peak">—</output>
+        <span class="stat-meta" id="stat-peak-meta">Local clock</span>
+      </article>
+    </section>
+
+    <section id="empty-state" class="card empty-state" hidden>
+      <h2 id="empty-title">No habit history yet</h2>
+      <p id="empty-copy">Visits commit after 10 seconds of active non-exempt time. Everything stays locally in your browser profile.</p>
+    </section>
+
+    <section class="card panel" id="daily-panel">
+      <div class="panel-head">
+        <h2>Daily activity</h2>
+        <div class="legend" aria-hidden="true">
+          <span class="legend-item"><span class="swatch minutes"></span><span id="legend-minutes">Minutes</span></span>
+          <span class="legend-item"><span class="swatch visits"></span><span id="legend-visits">Visits</span></span>
+        </div>
+      </div>
+      <div class="daily-chart" id="daily-chart" role="img" aria-label="Daily minutes and visits bar chart"></div>
+    </section>
+
+    <section class="split-grid">
+      <article class="card panel">
+        <div class="panel-head">
+          <h2>Peak hours (00h–23h)</h2>
+          <span class="muted" id="hours-meta">Visits by local hour</span>
+        </div>
+        <div class="hours-chart" id="hours-chart" role="img" aria-label="Visits by local hour from 00 to 23"></div>
+        <div class="hours-axis" aria-hidden="true">
+          <span class="h00">00h</span>
+          <span class="h06">06h</span>
+          <span class="h12">12h</span>
+          <span class="h18">18h</span>
+          <span class="h23">23h</span>
+        </div>
+      </article>
+
+      <article class="card panel">
+        <div class="panel-head">
+          <h2>Purpose breakdown</h2>
+          <span class="muted" id="intent-range-meta">Category counts only</span>
+        </div>
+        <div id="purpose-list" class="purpose-list"></div>
+      </article>
+    </section>
+
+    <section class="card panel">
+      <div class="panel-head">
+        <h2>Site comparison</h2>
+        <span class="muted" id="compare-meta">Selected date range</span>
+      </div>
+      <div class="table-wrap">
+        <table class="compare-table">
+          <thead>
+            <tr>
+              <th>Site</th>
+              <th class="num">Visits</th>
+              <th class="num">Active time</th>
+              <th class="num">Avg / active day</th>
+              <th class="num">Blocked hits</th>
+              <th class="num">Peak hour</th>
+            </tr>
+          </thead>
+          <tbody id="compare-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer class="report-footer">
+      <span>Exports include all retained days (up to 365) for the selected site filter — numeric aggregates, dates, weekdays, and domains only.</span>
+      <span id="retention-note">Retained up to 365 days locally.</span>
+    </footer>
+  </main>
+  <script type="module" src="report.js"></script>
+</body>
+</html>

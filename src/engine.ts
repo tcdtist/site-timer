@@ -16,6 +16,7 @@ export type Pulse = {
   playing: boolean; exempt: boolean; intentReady: boolean; title?: string;
 };
 export type ChargeSlice = { day: number; ms: number; startAt: number; endAt: number };
+export type VisitEvent = { day: number; at: number };
 type Sample = Pulse & { source: string; host: string };
 
 export function dayStart(now: number, reset: number) {
@@ -114,7 +115,13 @@ export class Engine {
     return this.charging && this.previous?.host === host && this.clock() - this.previous.at <= maxGap;
   }
 
-  sample(site: Site, current: Sample, existing?: Usage, onCharge?: (slice: ChargeSlice) => void): Usage {
+  sample(
+    site: Site,
+    current: Sample,
+    existing?: Usage,
+    onCharge?: (slice: ChargeSlice) => void,
+    onVisit?: (event: VisitEvent) => void,
+  ): Usage {
     const previous = this.previous;
     if (previous?.source === current.source && current.seq <= previous.seq && current.at >= previous.at - maxGap) {
       return reconcile(site, existing, current.at);
@@ -155,6 +162,9 @@ export class Engine {
             usage.visits = (usage.visits ?? 0) + 1;
             usage.visitActive = true;
             delete usage.visitMs;
+            // Attribute the visit to the final millisecond of the charged interval
+            // so a commit landing exactly on the reset boundary shares the interval's day and hour.
+            onVisit?.({ day: dayStart(cursor, site.reset), at: cursor + take - 1 });
           } else {
             usage.visitMs = nextVisitMs;
           }

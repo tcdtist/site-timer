@@ -16,6 +16,10 @@ Local website time limits for Chrome and Edge. Manifest V3, pure TypeScript, zer
 | --- | --- |
 | ![TimeFence cooldown overlay preserving open drafts underneath](docs/screenshots/block-modal.png) | ![TimeFence daily visit cap overlay preserving open drafts underneath](docs/screenshots/visit-block-modal.png) |
 
+| Habit report (light, 7 days) | Habit report (dark, 30 days) |
+| --- | --- |
+| ![TimeFence habit report dashboard in light mode showing 7-day activity, peak hours, purpose breakdown, and site comparison](docs/screenshots/report-light.png) | ![TimeFence habit report dashboard in dark mode showing 30-day activity, peak hours, purpose breakdown, and site comparison](docs/screenshots/report-dark.png) |
+
 *All screenshots were captured from the built unpacked extension in an isolated Microsoft Edge profile.*
 
 ## Install and usage
@@ -55,7 +59,8 @@ Visits are separated by leaving for at least the site's cooldown duration (or fi
   - **Pause after**: idle grace period for interaction mode (30–180 sec).
   - **Ask purpose when opening**: shows a pause-and-reflect prompt with a live visit nudge (`Visit X of Y today`), preset chips, and an optional custom reason input.
   - **Record today's activity**: opt-in per-site toggle (off by default) that keeps a same-day table of sanitized page/video titles, time ranges, and durations in a separate **View log** dialog, automatically cleared at the site's daily reset hour.
-- **Reorder & manage**: drag pinned tabs or press `Alt+Left`/`Alt+Right`. **Unpin** hides a tab without removing its limit; open the **All sites** menu to restore or remove limits.
+- **Report dashboard (`Report ↗`)**: opens a standalone local `report.html` page with **7 days** / **30 days** filters, site comparison table, daily minutes/visits bars, `00h–23h` peak-hour strip, daily purpose counts, **Clear history** (preserves active cooldowns), and numeric-only **Export JSON** / **Export CSV** downloads (365-day rolling retention, zero URLs/paths/titles).
+- **Reorder & manage**: drag pinned tabs or press `Alt+Left`/`Alt+Right`. **Unpin** hides a tab without removing its limit or history; open the **All sites** menu to restore or remove limits (removing deletes that site's history).
 
 ## Privacy
 
@@ -63,7 +68,7 @@ Visits are separated by leaving for at least the site's cooldown duration (or fi
 - Stores settings, counters, cooldown timestamps, and anonymous purpose category counts locally in `chrome.storage.local` (`TRUSTED_CONTEXTS` only).
 - Keeps selected tab IDs and active-visit intent acknowledgements in session storage (`chrome.storage.session`).
 - Never stores URL paths, query strings, or typed input — custom reason text is discarded immediately and increments only the `Custom` counter (clearable anytime under **Options**).
-- Never stores page titles unless you explicitly enable **Record today's activity** for a site; when enabled, titles are truncated to 80 chars, stored locally for the current day only (max 50 items), clearable anytime, and auto-wiped at the site's reset hour (or when toggled off).
+- Never stores page titles unless you explicitly enable **Record today's activity** for a site; when enabled, titles are truncated to 80 chars, stored locally for the current day only (max 50 items), clearable anytime, auto-wiped at the site's reset hour (or when toggled off), and **never** included in report exports.
 - Makes zero outbound requests and uses no accounts, analytics, or cloud sync.
 
 ## Verify and package
@@ -78,7 +83,7 @@ npm run test:browser
 
 On macOS, include installed Edge and Chromium channels with `BROWSER_CHANNELS=chromium,msedge npm run test:browser`.
 
-The test suite covers deterministic fake-clock boundaries (`599/600s`, `1799/1800s`, `10s` visit grace, cooldown-separated visits, final-visit completion, `maxVisits` bounds, `06:00` local reset, DST transitions, duplicate/lost pulses), unmodified permission-free startup, selected-tab observer isolation, active-tab badge updates, closed-shadow purpose-prompt visit nudge and privacy, draft preservation on cooldown and visit-cap blocks, and `/messages` exemption.
+The test suite covers deterministic fake-clock boundaries (`599/600s`, `1799/1800s`, `10s` visit grace, cooldown-separated visits, final-visit completion, `maxVisits` bounds, `06:00` local reset, DST transitions, duplicate/lost pulses, `365`-day retention, blocked-episode dedup, and sanitized numeric exports), unmodified permission-free startup, selected-tab observer isolation, active-tab badge updates, closed-shadow purpose-prompt visit nudge and privacy, draft preservation on cooldown and visit-cap blocks, `/messages` exemption, and `report.html` filtering/download/clear-history flows.
 
 ## Layout
 
@@ -88,13 +93,15 @@ src/
   badge.ts         # 4-character toolbar badge formatting and state colors
   content.ts       # Standalone foreground observer, warning toast, and closed-shadow modals
   engine.ts        # Deterministic interval accounting and local-calendar reset logic
+  history.ts       # Numeric-only DailyRecord history, 365-day retention, and JSON/CSV export
   intent-session.ts # Session-scoped host acknowledgement for the purpose prompt
   popup-client.ts  # Popup messaging and permission-request helpers
   popup.ts         # macOS-native popup state, live countdown, and tab-scope controls
+  report.ts        # Standalone local habit report dashboard (7d/30d, charts, export)
   sites.ts         # Domain normalization, origin patterns, and purpose bucket types
   tab-scope.ts     # Session-scoped selected-tab registry
   worker.ts        # Single state writer, badge updates, and message routing
-public/            # MV3 manifest, popup HTML/CSS, and local hourglass icons
+public/            # MV3 manifest, popup/report HTML & CSS, and local hourglass icons
 tests/             # Unit and unpacked MV3 Chromium/Edge browser tests
 docs/screenshots/  # Isolated-profile captures used in this README
 llms.txt           # Compact architecture, invariants, and customization guide for AI agents
