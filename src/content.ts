@@ -20,6 +20,9 @@
   let dialog: HTMLDialogElement | undefined;
   let countdownEl: HTMLElement | undefined;
   let statusEl: HTMLElement | undefined;
+  let headingEl: HTMLElement | undefined;
+  let pillEl: HTMLElement | undefined;
+  let nudgeEl: HTMLElement | undefined;
   let mode = '';
   let warning: HTMLElement | undefined;
   let previousVideo = new WeakMap<HTMLVideoElement, { position: number; at: number; rate: number }>();
@@ -46,6 +49,8 @@
       --accent: #1d1d1f;
       --accent-text: #ffffff;
       --focus: #007aff;
+      --warn: #b25000;
+      --warn-soft: rgba(255, 159, 10, 0.14);
       --danger: #d70015;
       --danger-soft: rgba(255, 59, 48, 0.10);
       --shadow: 0 20px 54px -16px rgba(0, 0, 0, 0.24), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
@@ -75,6 +80,8 @@
         --accent: #f5f5f7;
         --accent-text: #1d1d1f;
         --focus: #0a84ff;
+        --warn: #ff9f0a;
+        --warn-soft: rgba(255, 159, 10, 0.18);
         --danger: #ff453a;
         --danger-soft: rgba(255, 69, 58, 0.16);
         --shadow: 0 26px 64px -12px rgba(0, 0, 0, 0.62), inset 0 0.5px 0 rgba(255, 255, 255, 0.08);
@@ -142,6 +149,24 @@
       margin: 0;
       font-size: 13.5px;
       color: var(--muted);
+    }
+    .tf-nudge {
+      display: inline-flex;
+      align-items: center;
+      margin: 10px 0 0;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 560;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    .tf-nudge.final {
+      color: var(--warn);
+      background: var(--warn-soft);
+      border-color: color-mix(in srgb, var(--warn) 35%, var(--border));
     }
     .tf-countdown {
       margin: 14px 0 4px;
@@ -289,7 +314,70 @@
     const raw = location.hostname.replace(/^www\./i, '');
     if (/(^|\.)facebook\.com\.?$/i.test(raw)) return 'Facebook';
     if (/(^|\.)youtube\.com\.?$/i.test(raw)) return 'YouTube';
+    if (/(^|\.)x\.com\.?$/i.test(raw)) return 'X';
     return raw || 'this site';
+  }
+
+  function formatCountdown(seconds: number) {
+    const hrs = Math.floor(seconds / 3600);
+    const mins = Math.floor((seconds % 3600) / 60);
+    const secs = seconds % 60;
+    if (hrs > 0) return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+
+  function visitNudge(visits: number, maxVisits: number, visitActive: boolean): { text: string; final: boolean } {
+    const nextVisit = visits + (visitActive ? 0 : 1);
+    if (maxVisits > 0) {
+      const leftAfter = Math.max(0, maxVisits - nextVisit);
+      if (nextVisit > maxVisits) {
+        return { text: `All ${maxVisits} ${maxVisits === 1 ? 'visit' : 'visits'} used today`, final: true };
+      }
+      if (leftAfter === 0) {
+        return { text: `Visit ${nextVisit} of ${maxVisits} today · Final visit`, final: true };
+      }
+      return { text: `Visit ${nextVisit} of ${maxVisits} today · ${leftAfter} left after this`, final: false };
+    }
+    return { text: `Visit ${nextVisit} today`, final: false };
+  }
+
+  function blockCopy(reason: string | undefined, maxVisits: number): { pill: string; heading: string; sub: string } {
+    if (reason === 'visit') {
+      const noun = maxVisits === 1 ? 'visit' : 'visits';
+      return {
+        pill: 'Visit cap',
+        heading: 'All visits used today',
+        sub: maxVisits > 0
+          ? `You used all ${maxVisits} ${noun} for today. Resets when the countdown ends. Your drafts stay open underneath.`
+          : 'Daily visit cap reached. Resets when the countdown ends. Your drafts stay open underneath.',
+      };
+    }
+    if (reason === 'daily') {
+      return {
+        pill: 'Daily limit',
+        heading: 'Time is up',
+        sub: 'Daily budget reached. Resets when the countdown ends. Your drafts stay open underneath.',
+      };
+    }
+    if (reason === 'group') {
+      return {
+        pill: 'Group limit',
+        heading: 'Group limit reached',
+        sub: 'Combined daily limit reached. Your drafts stay open underneath.',
+      };
+    }
+    if (reason === 'schedule') {
+      return {
+        pill: 'Scheduled',
+        heading: 'Outside allowed hours',
+        sub: 'Available again when the next window opens. Your drafts stay open underneath.',
+      };
+    }
+    return {
+      pill: 'Limit reached',
+      heading: 'Time is up',
+      sub: 'Available again when the countdown ends. Your drafts stay open underneath.',
+    };
   }
 
   function hourglassSvg() {
@@ -357,6 +445,9 @@
     dialog = undefined;
     countdownEl = undefined;
     statusEl = undefined;
+    headingEl = undefined;
+    pillEl = undefined;
+    nudgeEl = undefined;
     mode = '';
   }
 
@@ -389,20 +480,23 @@
     const brand = document.createElement('span');
     brand.className = 'tf-brand';
     brand.append(hourglassSvg(), document.createTextNode('TimeFence'));
-    const pill = document.createElement('span');
-    pill.className = nextMode === 'block' ? 'tf-pill danger' : 'tf-pill';
-    pill.textContent = nextMode === 'block' ? 'Limit reached' : location.hostname.replace(/^www\./i, '');
-    head.append(brand, pill);
+    pillEl = document.createElement('span');
+    pillEl.className = nextMode === 'block' ? 'tf-pill danger' : 'tf-pill';
+    pillEl.textContent = nextMode === 'block' ? 'Limit reached' : location.hostname.replace(/^www\./i, '');
+    head.append(brand, pillEl);
 
-    const heading = document.createElement('h2');
-    heading.id = 'tf-heading';
-    dialog.append(head, heading);
+    headingEl = document.createElement('h2');
+    headingEl.id = 'tf-heading';
+    dialog.append(head, headingEl);
 
     if (nextMode === 'intent') {
-      heading.textContent = `Why are you opening ${friendlyHost()}?`;
+      headingEl.textContent = `Why are you opening ${friendlyHost()}?`;
       const sub = document.createElement('p');
       sub.className = 'tf-sub';
       sub.textContent = 'Take a quick breath and pick an intention.';
+      nudgeEl = document.createElement('p');
+      nudgeEl.className = 'tf-nudge';
+      nudgeEl.hidden = true;
 
       const chips = document.createElement('div');
       chips.className = 'tf-chips';
@@ -477,9 +571,9 @@
         link.textContent = 'Open Messages ↗';
         footer.append(link);
       }
-      dialog.append(sub, chips, divider, form, note, footer);
+      dialog.append(sub, nudgeEl, chips, divider, form, note, footer);
     } else {
-      heading.textContent = 'Time is up';
+      headingEl.textContent = 'Time is up';
       countdownEl = document.createElement('div');
       countdownEl.className = 'tf-countdown';
       countdownEl.textContent = '00:00';
@@ -572,21 +666,27 @@
       }
       if (!visible || exempt) { closeDialog(); setWarning(0); return; }
       const left = Math.ceil((value.blockUntil - Date.now()) / 1000);
+      const visits = typeof value.visits === 'number' ? value.visits : 0;
+      const maxVisits = typeof value.maxVisits === 'number' ? value.maxVisits : 0;
+      const visitActive = value.visitActive === true;
       if (left > 0) {
         if (document.fullscreenElement) await document.exitFullscreen().catch(() => undefined);
         if (signal.aborted) return;
         for (const element of document.querySelectorAll('video,audio')) (element as HTMLMediaElement).pause();
+        const copy = blockCopy(typeof value.blockReason === 'string' ? value.blockReason : undefined, maxVisits);
         showDialog('block', facebook);
-        if (countdownEl) {
-          const mins = String(Math.floor(left / 60)).padStart(2, '0');
-          const secs = String(left % 60).padStart(2, '0');
-          countdownEl.textContent = `${mins}:${secs}`;
-        }
-        if (statusEl) {
-          statusEl.textContent = 'Available again when the countdown ends. Your drafts stay open underneath.';
-        }
+        if (pillEl) pillEl.textContent = copy.pill;
+        if (headingEl) headingEl.textContent = copy.heading;
+        if (countdownEl) countdownEl.textContent = formatCountdown(left);
+        if (statusEl) statusEl.textContent = copy.sub;
       } else if (value.intent && !intentReady) {
         showDialog('intent', facebook);
+        if (nudgeEl) {
+          const nudge = visitNudge(visits, maxVisits, visitActive);
+          nudgeEl.textContent = nudge.text;
+          nudgeEl.classList.toggle('final', nudge.final);
+          nudgeEl.hidden = false;
+        }
       } else {
         closeDialog();
       }

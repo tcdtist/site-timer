@@ -4,15 +4,19 @@ Local website time limits for Chrome and Edge. Manifest V3, pure TypeScript, zer
 
 ## Screenshots
 
-| Facebook (light, collapsed) | YouTube (dark, collapsed) | Expanded (limit, options & purpose counts) |
+| Facebook (light, collapsed) | YouTube (dark, collapsed) | Expanded (limit, visit cap & options) |
 | --- | --- | --- |
-| ![TimeFence popup in light mode showing Facebook session limit](docs/screenshots/popup-light.png) | ![TimeFence popup in dark mode showing YouTube daily limit](docs/screenshots/popup-youtube-dark.png) | ![TimeFence popup in dark mode with Limit, Options, and Purpose counts expanded](docs/screenshots/popup-dark-expanded.png) |
+| ![TimeFence popup in light mode showing Facebook 3-tab bar and visit count](docs/screenshots/popup-light.png) | ![TimeFence popup in dark mode showing YouTube daily limit and visit count](docs/screenshots/popup-youtube-dark.png) | ![TimeFence popup in dark mode with Limit, Daily visit cap, Options, and Purpose counts expanded](docs/screenshots/popup-dark-expanded.png) |
 
-| Purpose prompt | 30-second draft warning | Cooldown overlay |
-| --- | --- | --- |
-| ![TimeFence in-page purpose prompt with quick chips and custom reason input](docs/screenshots/intent-modal.png) | ![TimeFence bottom-right toast warning with 18 seconds remaining](docs/screenshots/warning-toast.png) | ![TimeFence cooldown overlay preserving open drafts underneath](docs/screenshots/block-modal.png) |
+| Purpose prompt (visit nudge) | 30-second draft warning |
+| --- | --- |
+| ![TimeFence in-page purpose prompt with visit nudge pill and quick chips](docs/screenshots/intent-modal.png) | ![TimeFence bottom-right toast warning with 18 seconds remaining](docs/screenshots/warning-toast.png) |
 
-*All screenshots were captured from the built unpacked extension in an isolated Chromium profile.*
+| Cooldown overlay | Visit cap overlay |
+| --- | --- |
+| ![TimeFence cooldown overlay preserving open drafts underneath](docs/screenshots/block-modal.png) | ![TimeFence daily visit cap overlay preserving open drafts underneath](docs/screenshots/visit-block-modal.png) |
+
+*All screenshots were captured from the built unpacked extension in an isolated Microsoft Edge profile.*
 
 ## Install and usage
 
@@ -32,21 +36,24 @@ The toolbar icon shows a live per-tab badge: green while counting (`9:58`, `10m`
 
 ### Default presets
 
+Fresh installs start with a focused 60 min/day baseline across three tabs (editable anytime; existing profiles keep their saved settings):
+
 | Preset | Counts | Default limit |
 | --- | --- | --- |
-| Facebook | Trusted foreground interaction (90s idle grace) | 10 min active, then 30 min cooldown |
-| YouTube | Visible, advancing foreground video (including muted) | 60 min/day, resets at 06:00 local time |
+| Facebook | Trusted foreground interaction (90s idle grace) | 10 min session / 30 min cooldown · 15 min/day · 3 visits/day (06:00 reset) |
+| YouTube | Visible, advancing foreground video (including muted) | 30 min/day · unlimited visits (06:00 reset) |
+| X | Trusted foreground interaction (90s idle grace) | 10 min session / 30 min cooldown · 15 min/day · 2 visits/day (06:00 reset) |
 
-Short visits carry over across tab switches and browser restarts. Facebook `/messages` routes and `messenger.com` are exempt.
+Visits are separated by leaving for at least the site's cooldown duration (or finishing a session cooldown) and only count after 10 seconds of cumulative active non-exempt time. Reaching the final visit lets that visit finish before blocking until the site's local reset hour. Custom domains added via **+** start with **Daily visit cap** set to **Off** (track-only). Short visits carry over across tab switches and browser restarts. Facebook `/messages` routes and `messenger.com` are exempt.
 
 ### Controls
 
-- **Limit** (collapsed by default with inline summary): choose **Session**, **Daily**, or **Both**, and adjust durations or reset hour.
+- **Limit** (collapsed by default with inline summary): choose **Session**, **Daily**, or **Both**, adjust durations or reset hour, and set an optional **Daily visit cap** (**Off** = track-only, `1–50` visits/day).
 - **Options** (collapsed by default):
   - **Tracking**: switch between **Enabled sites** (all tabs on granted domains) and **Selected tabs only** (track specific tabs via **Track this tab**; new tabs stay excluded, and closing, navigating away, or restarting clears the list).
   - **Counting method**: **When interacting**, **While watching video**, or **While tab is focused**.
   - **Pause after**: idle grace period for interaction mode (30–180 sec).
-  - **Ask purpose when opening**: shows a pause-and-reflect prompt with preset chips and an optional custom reason input.
+  - **Ask purpose when opening**: shows a pause-and-reflect prompt with a live visit nudge (`Visit X of Y today`), preset chips, and an optional custom reason input.
   - **Record today's activity**: opt-in per-site toggle (off by default) that keeps a same-day table of sanitized page/video titles, time ranges, and durations in a separate **View log** dialog, automatically cleared at the site's daily reset hour.
 - **Reorder & manage**: drag pinned tabs or press `Alt+Left`/`Alt+Right`. **Unpin** hides a tab without removing its limit; open the **All sites** menu to restore or remove limits.
 
@@ -71,7 +78,7 @@ npm run test:browser
 
 On macOS, include installed Edge and Chromium channels with `BROWSER_CHANNELS=chromium,msedge npm run test:browser`.
 
-The test suite covers deterministic fake-clock boundaries (`599/600s`, `1799/1800s`, `06:00` local reset, DST transitions, duplicate/lost pulses), unmodified permission-free startup, selected-tab observer isolation, active-tab badge updates, closed-shadow purpose-prompt privacy, draft preservation, and `/messages` exemption.
+The test suite covers deterministic fake-clock boundaries (`599/600s`, `1799/1800s`, `10s` visit grace, cooldown-separated visits, final-visit completion, `maxVisits` bounds, `06:00` local reset, DST transitions, duplicate/lost pulses), unmodified permission-free startup, selected-tab observer isolation, active-tab badge updates, closed-shadow purpose-prompt visit nudge and privacy, draft preservation on cooldown and visit-cap blocks, and `/messages` exemption.
 
 ## Layout
 

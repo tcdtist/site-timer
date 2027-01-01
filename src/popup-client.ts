@@ -1,10 +1,14 @@
-import { hostname, origins, type IntentCounts, type Site } from './sites.js';
+import { hostname, origins, type BlockReason, type IntentCounts, type Site } from './sites.js';
 import type { ActivityEntry } from './activity-log.js';
 import type { SiteStatus } from './badge.js';
 
 export type SiteView = Site & {
   remaining: number;
   blockUntil: number;
+  blockReason?: BlockReason;
+  visits: number;
+  maxVisits: number;
+  visitActive: boolean;
   granted: boolean;
   active: boolean;
   status: SiteStatus;
