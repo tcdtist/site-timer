@@ -1,3 +1,4 @@
+import { dayStart } from './engine.js';
 import { emptyHours, formatExportCsv, formatExportJson, localDateKey, type SiteHistory } from './history.js';
 import { intentBuckets, intentLabels, type IntentCounts } from './sites.js';
 
@@ -40,8 +41,18 @@ function formatShortDate(dateKey: string): string {
   return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
-function lastDateKeys(nowMs: number, count: number): string[] {
-  const anchor = new Date(nowMs);
+function resolveResetAnchor(sites: ReportSite[], selected: string): { reset: number; mixed: boolean } {
+  if (selected) {
+    const match = sites.find(s => s.host === selected);
+    return { reset: match?.reset ?? 6, mixed: false };
+  }
+  const resets = [...new Set(sites.map(s => s.reset))];
+  if (!resets.length) return { reset: 6, mixed: false };
+  return { reset: Math.min(...resets), mixed: resets.length > 1 };
+}
+
+function lastDateKeys(nowMs: number, count: number, reset: number): string[] {
+  const anchor = new Date(dayStart(nowMs, reset));
   const keys: string[] = [];
   for (let offset = count - 1; offset >= 0; offset--) {
     const dt = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() - offset);
@@ -118,7 +129,8 @@ function render() {
   if (!data) return;
   const hosts = activeHosts();
   const filteredHosts = selectedHost ? [selectedHost] : hosts;
-  const dateKeys = lastDateKeys(data.now, rangeDays);
+  const resetInfo = resolveResetAnchor(data.sites, selectedHost);
+  const dateKeys = lastDateKeys(data.now, rangeDays, resetInfo.reset);
   const dateSet = new Set(dateKeys);
 
   const byDate = new Map<string, { visits: number; activeMs: number; blockedHits: number }>();
@@ -129,9 +141,9 @@ function render() {
   let totalActiveMs = 0;
   let totalBlocked = 0;
 
-  const siteStats = new Map<string, { visits: number; activeMs: number; blockedHits: number; activeDays: number; hours: number[] }>();
+  const siteStats = new Map<string, { visits: number; activeMs: number; blockedHits: number; activeDates: Set<string>; hours: number[] }>();
   for (const host of hosts) {
-    siteStats.set(host, { visits: 0, activeMs: 0, blockedHits: 0, activeDays: 0, hours: emptyHours() });
+    siteStats.set(host, { visits: 0, activeMs: 0, blockedHits: 0, activeDates: new Set(), hours: emptyHours() });
     const records = data.history[host] ?? [];
     for (const rec of records) {
       const key = localDateKey(rec.day);
@@ -140,7 +152,7 @@ function render() {
       s.visits += rec.visits;
       s.activeMs += rec.activeMs;
       s.blockedHits += rec.blockedHits;
-      if (rec.activeMs > 0 || rec.visits > 0) s.activeDays += 1;
+      if (rec.activeMs > 0 || rec.visits > 0) s.activeDates.add(key);
       for (let h = 0; h < 24; h++) s.hours[h] += rec.hours[h] ?? 0;
 
       if (!filteredHosts.includes(host)) continue;
@@ -179,6 +191,14 @@ function render() {
     : 'Local clock';
 
   byId('empty-state').hidden = hasAnyData;
+  if (!hasAnyData) {
+    byId('empty-title').textContent = hasFilteredHistory
+      ? `No activity in the last ${rangeDays} days`
+      : 'No habit history yet';
+    byId('empty-copy').textContent = hasFilteredHistory
+      ? 'Older history exists outside this range. Export and Clear history apply to all retained days for the selected site filter.'
+      : 'Visits commit after 10 seconds of active non-exempt time. Everything stays locally in your browser profile.';
+  }
   byId<HTMLButtonElement>('export-json').disabled = !hasFilteredHistory;
   byId<HTMLButtonElement>('export-csv').disabled = !hasFilteredHistory;
   byId<HTMLButtonElement>('clear-history').disabled = !hasFilteredHistory;
@@ -186,13 +206,29 @@ function render() {
   document.querySelectorAll<HTMLButtonElement>('[data-range]').forEach(btn => {
     btn.setAttribute('aria-pressed', String(Number(btn.dataset.range) === rangeDays));
   });
-  byId('compare-meta').textContent = `Last ${rangeDays} days`;
+  byId('compare-meta').textContent = resetInfo.mixed
+    ? `Last ${rangeDays} days · mixed reset hours`
+    : `Last ${rangeDays} days`;
 
   // Daily bars
   const chart = byId('daily-chart');
   chart.classList.toggle('dense', rangeDays === 30);
-  const maxMs = Math.max(60_000, ...[...byDate.values()].map(d => d.activeMs));
-  const maxVisits = Math.max(1, ...[...byDate.values()].map(d => d.visits));
+  const rawMaxMs = Math.max(0, ...[...byDate.values()].map(d => d.activeMs));
+  const rawMaxVisits = Math.max(0, ...[...byDate.values()].map(d => d.visits));
+  const maxMs = Math.max(60_000, rawMaxMs);
+  const maxVisits = Math.max(1, rawMaxVisits);
+  byId('legend-minutes').textContent = rawMaxMs > 0 ? `Minutes (max ${formatMinutes(rawMaxMs)})` : 'Minutes';
+  byId('legend-visits').textContent = rawMaxVisits > 0 ? `Visits (max ${rawMaxVisits})` : 'Visits';
+  const peakDay = [...byDate.entries()].reduce<{ key: string; activeMs: number; visits: number } | undefined>(
+    (best, [key, entry]) => (!best || entry.activeMs > best.activeMs ? { key, activeMs: entry.activeMs, visits: entry.visits } : best),
+    undefined,
+  );
+  chart.setAttribute(
+    'aria-label',
+    hasAnyData && peakDay
+      ? `Daily activity for last ${rangeDays} days: ${totalVisits} visits, ${formatMinutes(totalActiveMs)} total; peak day ${formatShortDate(peakDay.key)} with ${formatMinutes(peakDay.activeMs)} and ${peakDay.visits} visits`
+      : `Daily activity for last ${rangeDays} days: no recorded activity`,
+  );
   const cols = dateKeys.map((key, idx) => {
     const entry = byDate.get(key)!;
     const col = document.createElement('div');
@@ -223,6 +259,12 @@ function render() {
   // Peak hours strip (00h–23h)
   const hoursEl = byId('hours-chart');
   const maxHour = Math.max(1, ...hours);
+  hoursEl.setAttribute(
+    'aria-label',
+    peak
+      ? `Visits by local hour from 00h to 23h: peak at ${formatHour(peak.hour)} with ${peak.count} ${peak.count === 1 ? 'visit' : 'visits'}`
+      : 'Visits by local hour from 00h to 23h: no visits recorded',
+  );
   hoursEl.replaceChildren(...hours.map((count, hour) => {
     const col = document.createElement('div');
     col.className = 'hour-col';
@@ -300,11 +342,12 @@ function render() {
       return td;
     };
     const sitePeak = peakHourOf(item.hours);
+    const activeDays = item.activeDates.size;
     tr.append(
       siteTd,
       numTd(String(item.visits)),
       numTd(formatMinutes(item.activeMs)),
-      numTd(item.activeDays > 0 ? formatMinutes(item.activeMs / item.activeDays) : '—'),
+      numTd(activeDays > 0 ? formatMinutes(item.activeMs / activeDays) : '—'),
       numTd(String(item.blockedHits)),
       numTd(sitePeak ? formatHour(sitePeak.hour) : '—'),
     );
@@ -342,14 +385,14 @@ byId('export-json').addEventListener('click', () => {
   if (!data) return;
   const stamp = localDateKey(data.now);
   const hosts = selectedHost ? [selectedHost] : undefined;
-  triggerDownload(`timefence-history-${stamp}.json`, 'application/json;charset=utf-8', formatExportJson(data.history, hosts, data.now));
+  triggerDownload(`timefence-history-${stamp}.json`, 'application/json;charset=utf-8', formatExportJson(data.history, hosts, data.now, data.now));
 });
 
 byId('export-csv').addEventListener('click', () => {
   if (!data) return;
   const stamp = localDateKey(data.now);
   const hosts = selectedHost ? [selectedHost] : undefined;
-  triggerDownload(`timefence-history-${stamp}.csv`, 'text/csv;charset=utf-8', formatExportCsv(data.history, hosts));
+  triggerDownload(`timefence-history-${stamp}.csv`, 'text/csv;charset=utf-8', formatExportCsv(data.history, hosts, data.now));
 });
 
 byId('clear-history').addEventListener('click', async () => {

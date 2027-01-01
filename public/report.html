@@ -17,9 +17,9 @@
         </div>
       </div>
       <div class="actions">
-        <button type="button" class="btn" id="export-json">Export JSON</button>
-        <button type="button" class="btn" id="export-csv">Export CSV</button>
-        <button type="button" class="btn danger" id="clear-history">Clear history</button>
+        <button type="button" class="btn" id="export-json" title="Exports all retained days (up to 365) for the selected site filter">Export JSON</button>
+        <button type="button" class="btn" id="export-csv" title="Exports all retained days (up to 365) for the selected site filter">Export CSV</button>
+        <button type="button" class="btn danger" id="clear-history" title="Clears all retained history for the selected site filter">Clear history</button>
       </div>
     </header>
 
@@ -64,16 +64,16 @@
     </section>
 
     <section id="empty-state" class="card empty-state" hidden>
-      <h2>No habit history yet</h2>
-      <p>Visits commit after 10 seconds of active non-exempt time. Everything stays locally in your browser profile.</p>
+      <h2 id="empty-title">No habit history yet</h2>
+      <p id="empty-copy">Visits commit after 10 seconds of active non-exempt time. Everything stays locally in your browser profile.</p>
     </section>
 
     <section class="card panel" id="daily-panel">
       <div class="panel-head">
         <h2>Daily activity</h2>
         <div class="legend" aria-hidden="true">
-          <span class="legend-item"><span class="swatch minutes"></span>Minutes</span>
-          <span class="legend-item"><span class="swatch visits"></span>Visits</span>
+          <span class="legend-item"><span class="swatch minutes"></span><span id="legend-minutes">Minutes</span></span>
+          <span class="legend-item"><span class="swatch visits"></span><span id="legend-visits">Visits</span></span>
         </div>
       </div>
       <div class="daily-chart" id="daily-chart" role="img" aria-label="Daily minutes and visits bar chart"></div>
@@ -87,11 +87,11 @@
         </div>
         <div class="hours-chart" id="hours-chart" role="img" aria-label="Visits by local hour from 00 to 23"></div>
         <div class="hours-axis" aria-hidden="true">
-          <span>00h</span>
-          <span>06h</span>
-          <span>12h</span>
-          <span>18h</span>
-          <span>23h</span>
+          <span class="h00">00h</span>
+          <span class="h06">06h</span>
+          <span class="h12">12h</span>
+          <span class="h18">18h</span>
+          <span class="h23">23h</span>
         </div>
       </article>
 
@@ -127,7 +127,7 @@
     </section>
 
     <footer class="report-footer">
-      <span>Exports include numeric aggregates, dates, weekdays, and domains only — never URLs, paths, titles, or custom text.</span>
+      <span>Exports include all retained days (up to 365) for the selected site filter — numeric aggregates, dates, weekdays, and domains only.</span>
       <span id="retention-note">Retained up to 365 days locally.</span>
     </footer>
   </main>

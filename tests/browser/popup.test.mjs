@@ -738,8 +738,10 @@ for (const channel of channels) {
       const cooldownUntil = Date.now() + 20 * 60_000;
       await worker.evaluate(async ({ cooldownUntil }) => {
         const now = new Date();
+        const anchor = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 6, 0, 0, 0);
+        if (anchor.getTime() > now.getTime()) anchor.setDate(anchor.getDate() - 1);
         const resetAt = offset => {
-          const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset, 6, 0, 0, 0);
+          const d = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() - offset, 6, 0, 0, 0);
           return d.getTime();
         };
         const makeHours = (hour, count) => Array.from({ length: 24 }, (_, h) => (h === hour ? count : 0));
@@ -789,6 +791,11 @@ for (const channel of channels) {
       assert.equal(await report.locator('#stat-active').textContent(), '35m');
       assert.equal(await report.locator('#stat-blocked').textContent(), '1');
       assert.equal(await report.locator('#stat-peak').textContent(), '21:00');
+      assert.equal(await report.locator('#legend-minutes').textContent(), 'Minutes (max 30m)');
+      assert.equal(await report.locator('#legend-visits').textContent(), 'Visits (max 3)');
+      assert.match(await report.locator('#daily-chart').getAttribute('aria-label') ?? '', /4 visits, 35m total/);
+      assert.match(await report.locator('#hours-chart').getAttribute('aria-label') ?? '', /peak at 21:00 with 3 visits/);
+      assert.equal(await report.locator('.hours-axis').evaluate(el => getComputedStyle(el).display), 'grid');
       assert.match(await report.locator('#compare-body').textContent(), /Facebook/);
       assert.match(await report.locator('#compare-body').textContent(), /YouTube/);
 
@@ -829,6 +836,9 @@ for (const channel of channels) {
       assert.match(csvText, /^date,host,weekday,visits,activeMs,blockedHits,h00,/);
       assert.doesNotMatch(csvText, /SECRET_ACTIVITY_TITLE_NEVER_EXPORT/);
 
+      // Verify distinct empty-range copy when history exists only outside the active 7-day range.
+      await report.getByRole('button', { name: '7 days' }).click();
+      await report.evaluate(() => document.getElementById('site-filter')?.dispatchEvent(new Event('change')));
       // Clear history wipes history for facebook.com without clearing active cooldown.
       report.once('dialog', d => d.accept());
       await report.locator('#clear-history').click();
@@ -838,9 +848,31 @@ for (const channel of channels) {
       assert.equal(afterClear.history['youtube.com'].length, 1);
       assert.equal(afterClear.usage['facebook.com'].cooldownUntil, cooldownUntil);
 
+      // Seed a single older record (12 days ago) for x.com and check range-scoped empty copy.
+      await worker.evaluate(async () => {
+        const now = new Date();
+        const anchor = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 6, 0, 0, 0);
+        if (anchor.getTime() > now.getTime()) anchor.setDate(anchor.getDate() - 1);
+        const oldDay = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() - 12, 6, 0, 0, 0).getTime();
+        const { timefence } = await chrome.storage.local.get('timefence');
+        timefence.history['x.com'] = [{ day: oldDay, visits: 1, activeMs: 120_000, blockedHits: 0, hours: Array.from({ length: 24 }, (_, h) => (h === 15 ? 1 : 0)), intents: {} }];
+        await chrome.storage.local.set({ timefence });
+      });
+      await context.close();
+      context = undefined;
+      run = await open(profile, path, channel);
+      ({ context, popup, worker } = run);
+      const staleReport = await context.newPage();
+      staleReport.on('pageerror', e => reportErrors.push(e.message));
+      staleReport.on('console', msg => { if (msg.type() === 'error') reportErrors.push(msg.text()); });
+      await staleReport.goto(new URL('report.html', worker.url()).href);
+      await staleReport.locator('#site-filter').selectOption('x.com');
+      await staleReport.getByText('No activity in the last 7 days').waitFor();
+      assert.equal(await staleReport.locator('#export-json').isDisabled(), false);
+      await staleReport.close();
+
       assert.deepEqual(reportHttp, []);
       assert.deepEqual(reportErrors, []);
-      await report.close();
     } finally {
       await context?.close();
       await rm(root, { recursive: true, force: true });

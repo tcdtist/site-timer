@@ -81,18 +81,36 @@ function cutoffStart(anchorDay: number, keep: number): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() - (keep - 1), 0, 0, 0, 0).getTime();
 }
 
+function mergeInto(target: DailyRecord, source: DailyRecord) {
+  target.day = Math.max(target.day, source.day);
+  target.visits += source.visits;
+  target.activeMs += source.activeMs;
+  target.blockedHits += source.blockedHits;
+  for (let h = 0; h < 24; h++) {
+    target.hours[h] = (target.hours[h] ?? 0) + (source.hours[h] ?? 0);
+  }
+  for (const bucket of intentBuckets) {
+    const count = source.intents[bucket] ?? 0;
+    if (count > 0) target.intents[bucket] = (target.intents[bucket] ?? 0) + count;
+  }
+}
+
 export function pruneHistory(
   records: SiteHistory | undefined,
   maxDay?: number,
   keep = maxHistoryDays,
 ): SiteHistory {
   if (!Array.isArray(records) || !records.length || keep <= 0) return [];
-  const byDay = new Map<number, DailyRecord>();
+  const byDate = new Map<string, DailyRecord>();
   for (const raw of records) {
     const clean = sanitizeRecord(raw);
-    if (clean) byDay.set(clean.day, clean);
+    if (!clean) continue;
+    const key = localDateKey(clean.day);
+    const existing = byDate.get(key);
+    if (existing) mergeInto(existing, clean);
+    else byDate.set(key, clean);
   }
-  const sorted = [...byDay.values()].sort((a, b) => a.day - b.day);
+  const sorted = [...byDate.values()].sort((a, b) => a.day - b.day);
   if (!sorted.length) return [];
   const anchor = maxDay !== undefined && Number.isFinite(maxDay)
     ? Math.max(maxDay, sorted[sorted.length - 1].day)
@@ -107,12 +125,16 @@ function upsert(
   mutate: (record: DailyRecord) => void,
   maxDay = day,
 ): SiteHistory {
-  const next = pruneHistory(records, Math.max(day, maxDay));
-  const index = next.findIndex(item => item.day === day);
+  const anchor = Math.max(day, maxDay);
+  const minDay = cutoffStart(anchor, maxHistoryDays);
+  const next = pruneHistory(records, anchor);
+  const key = localDateKey(day);
+  const index = next.findIndex(item => localDateKey(item.day) === key);
   let record: DailyRecord;
   if (index >= 0) {
     record = {
       ...next[index],
+      day: Math.max(next[index].day, day),
       hours: [...next[index].hours],
       intents: { ...next[index].intents },
     };
@@ -123,7 +145,8 @@ function upsert(
     next.sort((a, b) => a.day - b.day);
   }
   mutate(record);
-  return pruneHistory(next, Math.max(day, maxDay));
+  const trimmed = next[0] && next[0].day < minDay ? next.filter(item => item.day >= minDay) : next;
+  return trimmed.length > maxHistoryDays ? trimmed.slice(-maxHistoryDays) : trimmed;
 }
 
 export function recordActiveMs(
@@ -210,6 +233,7 @@ export function sanitizeHistoryMap(
 export function buildExportRows(
   history: Record<string, SiteHistory | undefined> | undefined,
   hosts?: string[],
+  maxDay = Date.now(),
 ): ExportRow[] {
   const allowed = hosts ? new Set(hosts) : undefined;
   const rows: ExportRow[] = [];
@@ -217,7 +241,7 @@ export function buildExportRows(
   for (const [rawHost, records] of Object.entries(history)) {
     const host = hostname(rawHost);
     if (!host || (allowed && !allowed.has(host))) continue;
-    for (const raw of pruneHistory(records)) {
+    for (const raw of pruneHistory(records, maxDay)) {
       rows.push({
         date: localDateKey(raw.day),
         host,
@@ -237,11 +261,12 @@ export function formatExportJson(
   history: Record<string, SiteHistory | undefined> | undefined,
   hosts?: string[],
   exportedAt = Date.now(),
+  maxDay = exportedAt,
 ): string {
   return JSON.stringify({
     version: 1,
     exportedAt: new Date(exportedAt).toISOString(),
-    rows: buildExportRows(history, hosts),
+    rows: buildExportRows(history, hosts, maxDay),
   }, null, 2);
 }
 
@@ -254,12 +279,13 @@ function csvCell(value: string | number): string {
 export function formatExportCsv(
   history: Record<string, SiteHistory | undefined> | undefined,
   hosts?: string[],
+  maxDay = Date.now(),
 ): string {
   const hourHeaders = Array.from({ length: 24 }, (_, h) => `h${String(h).padStart(2, '0')}`);
   const intentHeaders = intentBuckets.map(bucket => `intent_${bucket}`);
   const header = ['date', 'host', 'weekday', 'visits', 'activeMs', 'blockedHits', ...hourHeaders, ...intentHeaders];
   const lines = [header.join(',')];
-  for (const row of buildExportRows(history, hosts)) {
+  for (const row of buildExportRows(history, hosts, maxDay)) {
     lines.push([
       row.date,
       row.host,

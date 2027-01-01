@@ -127,10 +127,62 @@ test('localDateKey uses local calendar date and hours[h] maps local clock hour',
   }
 });
 
-test('numeric JSON and CSV exports strip injected titles, URLs, and unknown fields', () => {
+test('visit committed exactly at the reset boundary keeps day and hour on the same side', () => {
+  const old = process.env.TZ;
+  try {
+    process.env.TZ = 'Asia/Ho_Chi_Minh';
+    // Reset at 06:00 on June 2, 2026: active 05:59:50 -> 06:00:00 belongs to June 1, hour 05.
+    const day1 = new Date(2026, 5, 1, 6, 0).getTime();
+    const resetBoundary = new Date(2026, 5, 2, 6, 0).getTime();
+    const site = { ...newSite('youtube.com'), limit: 'daily', method: 'focus' };
+    const engine = new Engine();
+    let usage = { day: day1, daily: 0, session: 0, cooldownUntil: 0 };
+    const visits = [];
+    for (let s = 0; s <= 10; s++) {
+      const at = resetBoundary - 10_000 + s * 1_000;
+      usage = engine.sample(site, {
+        source: 'tab:1', host: site.host, seq: s + 1, at, lastInput: 0,
+        visible: true, playing: false, exempt: false, intentReady: true,
+      }, usage, undefined, ev => visits.push(ev));
+    }
+    assert.equal(visits.length, 1);
+    assert.equal(localDateKey(visits[0].day), '2026-06-01');
+    assert.equal(new Date(visits[0].at).getHours(), 5);
+    const history = recordVisit(undefined, visits[0].day, visits[0].at, resetBoundary);
+    assert.equal(history.length, 1);
+    assert.equal(localDateKey(history[0].day), '2026-06-01');
+    assert.equal(history[0].hours[5], 1);
+    assert.equal(history[0].hours[6], 0);
+  } finally {
+    if (old === undefined) delete process.env.TZ;
+    else process.env.TZ = old;
+  }
+});
+
+test('records sharing the same local date merge across reset-hour changes', () => {
+  const dayA = new Date(2026, 5, 1, 6, 0).getTime();
+  const dayB = new Date(2026, 5, 1, 8, 0).getTime();
+  const merged = pruneHistory([
+    { day: dayA, visits: 2, activeMs: 300_000, blockedHits: 1, hours: Array.from({ length: 24 }, (_, h) => (h === 9 ? 2 : 0)), intents: { work: 1 } },
+    { day: dayB, visits: 1, activeMs: 180_000, blockedHits: 2, hours: Array.from({ length: 24 }, (_, h) => (h === 21 ? 1 : 0)), intents: { work: 2, ai_news: 1 } },
+  ], dayB);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].day, dayB);
+  assert.equal(merged[0].visits, 3);
+  assert.equal(merged[0].activeMs, 480_000);
+  assert.equal(merged[0].blockedHits, 3);
+  assert.equal(merged[0].hours[9], 2);
+  assert.equal(merged[0].hours[21], 1);
+  assert.deepEqual(merged[0].intents, { work: 3, ai_news: 1 });
+});
+
+test('numeric JSON and CSV exports strip injected titles, URLs, unknown fields, and >365d records', () => {
+  const stale = new Date(2024, 0, 1, 6, 0).getTime();
   const day = new Date(2026, 5, 1, 6, 0).getTime();
+  const dayLater = new Date(2026, 5, 1, 8, 0).getTime();
   const dirty = {
     'facebook.com': [
+      { day: stale, visits: 9, activeMs: 999_000, blockedHits: 4, hours: [], intents: {} },
       {
         day,
         visits: 2,
@@ -141,30 +193,36 @@ test('numeric JSON and CSV exports strip injected titles, URLs, and unknown fiel
         title: 'Secret Video Title',
         url: 'https://www.facebook.com/private-path?token=xyz',
       },
+      { day: dayLater, visits: 1, activeMs: 60_000, blockedHits: 0, hours: [], intents: { work: 1 } },
     ],
     'evil=formula': [
       { day, visits: 1, activeMs: 1000, blockedHits: 0, hours: [], intents: {} },
     ],
   };
 
-  const sanitized = sanitizeHistoryMap(dirty);
+  const sanitized = sanitizeHistoryMap(dirty, { 'facebook.com': dayLater });
   assert.deepEqual(Object.keys(sanitized), ['facebook.com']);
+  assert.equal(sanitized['facebook.com'].length, 1);
+  assert.equal(sanitized['facebook.com'][0].visits, 3);
 
-  const json = formatExportJson(dirty, undefined, Date.UTC(2026, 5, 2, 0, 0, 0));
+  const exportedAt = new Date(2026, 5, 2, 0, 0, 0).getTime();
+  const json = formatExportJson(dirty, undefined, exportedAt, exportedAt);
   const parsed = JSON.parse(json);
   assert.equal(parsed.version, 1);
   assert.equal(parsed.rows.length, 1);
   assert.deepEqual(Object.keys(parsed.rows[0]), ['date', 'host', 'weekday', 'visits', 'activeMs', 'blockedHits', 'hours', 'intents']);
   assert.equal(parsed.rows[0].date, '2026-06-01');
   assert.equal(parsed.rows[0].weekday, 'Mon');
-  assert.deepEqual(parsed.rows[0].intents, { work: 1, custom: 1 });
-  assert.doesNotMatch(json, /Secret Video Title|private-path|SECRET-NOTE|token=xyz|evil/);
+  assert.equal(parsed.rows[0].visits, 3);
+  assert.equal(parsed.rows[0].activeMs, 480_000);
+  assert.deepEqual(parsed.rows[0].intents, { work: 2, custom: 1 });
+  assert.doesNotMatch(json, /Secret Video Title|private-path|SECRET-NOTE|token=xyz|evil|2024-01-01/);
 
-  const csv = formatExportCsv(dirty);
+  const csv = formatExportCsv(dirty, undefined, exportedAt);
   const lines = csv.trim().split('\n');
   assert.equal(lines.length, 2);
   assert.ok(lines[0].startsWith('date,host,weekday,visits,activeMs,blockedHits,h00,'));
   assert.ok(lines[0].endsWith(',intent_skip'));
-  assert.ok(lines[1].startsWith('2026-06-01,facebook.com,Mon,2,420000,1,'));
-  assert.doesNotMatch(csv, /Secret Video Title|private-path|SECRET-NOTE|token=xyz|evil/);
+  assert.ok(lines[1].startsWith('2026-06-01,facebook.com,Mon,3,480000,1,'));
+  assert.doesNotMatch(csv, /Secret Video Title|private-path|SECRET-NOTE|token=xyz|evil|2024-01-01/);
 });

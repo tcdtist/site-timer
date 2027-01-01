@@ -162,7 +162,9 @@ export class Engine {
             usage.visits = (usage.visits ?? 0) + 1;
             usage.visitActive = true;
             delete usage.visitMs;
-            onVisit?.({ day: dayStart(cursor, site.reset), at: cursor + take });
+            // Attribute the visit to the final millisecond of the charged interval
+            // so a commit landing exactly on the reset boundary shares the interval's day and hour.
+            onVisit?.({ day: dayStart(cursor, site.reset), at: cursor + take - 1 });
           } else {
             usage.visitMs = nextVisitMs;
           }
