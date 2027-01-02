@@ -96,6 +96,7 @@ The test suite covers deterministic fake-clock boundaries (`599/600s`, `1799/180
 ```text
 src/
   activity-log.ts  # Opt-in same-day title sanitization, merging, capping, and daily pruning
+  activity.ts      # Pure foreground eligibility check (media playback and interaction idle)
   badge.ts         # 4-character toolbar badge formatting and state colors
   content.ts       # Standalone foreground observer, warning toast, and closed-shadow modals
   engine.ts        # Deterministic interval accounting and local-calendar reset logic
